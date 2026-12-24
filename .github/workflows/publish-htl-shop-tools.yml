@@ -9,7 +9,7 @@ on:
         type: string
 
 permissions:
-  contents: read
+  contents: write
 
 concurrency:
   group: th-lod-plugin-updates
@@ -19,20 +19,66 @@ jobs:
   publish:
     if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    timeout-minutes: 12
     steps:
       - name: Check out the plugin
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
-        with:
-          persist-credentials: false
 
       - name: Build the release
-        run: python3 scripts/package-htl-shop-tools.py --output release
+        run: python3 scripts/package-htl-shop-tools.py --output "$RUNNER_TEMP/htl-release"
 
-      - name: Publish and verify the release
+      - name: Publish the release for JetServer to pull
         env:
           RELEASE_VERSION: ${{ inputs.version }}
-          HTL_FTPS_HOST: ${{ vars.HTL_FTPS_HOST }}
-          HTL_FTPS_USER: ${{ vars.HTL_FTPS_USER }}
-          HTL_FTPS_PASSWORD: ${{ secrets.HTL_FTPS_PASSWORD }}
-        run: python3 scripts/publish-htl-shop-tools.py release
+        run: |
+          export RELEASE_DIR="$RUNNER_TEMP/htl-release"
+          python3 - <<'PY'
+          import json, os, pathlib
+          manifest = json.loads((pathlib.Path(os.environ['RELEASE_DIR']) / 'manifest.json').read_bytes())
+          if os.environ['RELEASE_VERSION'] != manifest['version']:
+              raise SystemExit('The requested version does not match the built plugin.')
+          PY
+
+          remote_branch=$(git ls-remote --heads origin refs/heads/published)
+          if [ -n "$remote_branch" ]; then
+            git fetch --depth=1 origin refs/heads/published
+            git switch --detach FETCH_HEAD
+            python3 - <<'PY'
+          import json, os, pathlib
+          previous = json.loads(pathlib.Path('manifest.json').read_bytes())
+          candidate = json.loads((pathlib.Path(os.environ['RELEASE_DIR']) / 'manifest.json').read_bytes())
+          version = lambda manifest: tuple(map(int, manifest['version'].split('.')))
+          if version(previous) > version(candidate) or (version(previous) == version(candidate) and previous != candidate):
+              raise SystemExit('Refusing to replace a newer release or change an existing release version.')
+          PY
+          else
+            git switch --orphan published
+          fi
+
+          cp "$RELEASE_DIR/manifest.json" "$RELEASE_DIR/htl-shop-tools-$RELEASE_VERSION.zip" .
+          git add manifest.json "htl-shop-tools-$RELEASE_VERSION.zip"
+          if git diff --cached --quiet; then
+            echo "Version $RELEASE_VERSION is already available to JetServer."
+          else
+            git -c user.name='github-actions[bot]' \
+                -c user.email='41898282+github-actions[bot]@users.noreply.github.com' \
+                commit -m "Publish HTL Shop Tools $RELEASE_VERSION"
+            git push origin HEAD:refs/heads/published
+          fi
+
+          for attempt in $(seq 1 58); do
+            if curl --fail --silent --max-time 10 -H 'Cache-Control: no-cache' \
+                https://th-lod.org/plugin-updates/htl-shop-tools/manifest.json \
+                --output "$RUNNER_TEMP/htl-live-manifest.json" && \
+                cmp -s "$RELEASE_DIR/manifest.json" "$RUNNER_TEMP/htl-live-manifest.json"; then
+              curl --fail --silent --show-error --max-time 20 -H 'Cache-Control: no-cache' \
+                  "https://th-lod.org/plugin-updates/htl-shop-tools/htl-shop-tools-$RELEASE_VERSION.zip" \
+                  --output "$RUNNER_TEMP/htl-live-package.zip"
+              cmp "$RELEASE_DIR/htl-shop-tools-$RELEASE_VERSION.zip" "$RUNNER_TEMP/htl-live-package.zip"
+              echo "Verified version $RELEASE_VERSION at th-lod.org."
+              exit 0
+            fi
+            sleep 10
+          done
+          echo 'JetServer has not published the expected files yet.' >&2
+          exit 1
