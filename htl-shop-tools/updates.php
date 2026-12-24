@@ -4,7 +4,7 @@ namespace HTL\Shop\Updates;
 
 defined( 'ABSPATH' ) || exit;
 
-const URI = 'https://th-lod.org/plugin-updates/htl-shop-tools/';
+const URI = 'https://updates.th-lod.org/htl-shop-tools/';
 const SLUG = 'htl-shop-tools';
 const MAX_PACKAGE_BYTES = 20 * 1024 * 1024;
 
@@ -13,7 +13,7 @@ function package_url( string $version ): string {
 }
 
 function version_string( mixed $value, bool $release = false ): bool {
-	$pattern = $release ? '/\A[0-9]+\.[0-9]+\.[0-9]+\z/' : '/\A[0-9]+\.[0-9]+(?:\.[0-9]+)?\z/';
+	$pattern = $release ? '/\A(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\z/' : '/\A[0-9]+\.[0-9]+(?:\.[0-9]+)?\z/';
 	return is_string( $value ) && strlen( $value ) <= 24 && preg_match( $pattern, $value ) === 1;
 }
 
@@ -51,7 +51,7 @@ function read_manifest(): ?array {
 	];
 }
 
-add_filter( 'update_plugins_th-lod.org', static function ( $update, array $headers, string $plugin_file ) {
+add_filter( 'update_plugins_updates.th-lod.org', static function ( $update, array $headers, string $plugin_file ) {
 	if ( $plugin_file !== SLUG . '/' . SLUG . '.php'
 		|| $plugin_file !== plugin_basename( HTL_SHOP_TOOLS_FILE )
 		|| ( $headers['UpdateURI'] ?? '' ) !== URI ) {

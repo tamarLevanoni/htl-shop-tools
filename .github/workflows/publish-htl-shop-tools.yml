@@ -1,84 +1,152 @@
 name: Publish HTL Shop Tools
 
 on:
+  push:
+    branches: [main]
+    paths:
+      - 'htl-shop-tools/**'
+      - 'scripts/package-htl-shop-tools.py'
+      - '.github/workflows/publish-htl-shop-tools.yml'
   workflow_dispatch:
-    inputs:
-      version:
-        description: Plugin version to publish
-        required: true
-        type: string
 
-permissions:
-  contents: write
+permissions: {}
 
 concurrency:
   group: th-lod-plugin-updates
   cancel-in-progress: false
+  queue: max
 
 jobs:
-  publish:
+  prepare:
     if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
-    timeout-minutes: 12
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    outputs:
+      version: ${{ steps.release.outputs.version }}
+      published_commit: ${{ steps.release.outputs.published_commit }}
+      manifest_sha256: ${{ steps.release.outputs.manifest_sha256 }}
+      package_sha256: ${{ steps.release.outputs.package_sha256 }}
     steps:
-      - name: Check out the plugin
+      - name: Check out the source and history
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          fetch-depth: 0
 
-      - name: Build the release
-        run: python3 scripts/package-htl-shop-tools.py --output "$RUNNER_TEMP/htl-release"
-
-      - name: Publish the release for JetServer to pull
-        env:
-          RELEASE_VERSION: ${{ inputs.version }}
+      - name: Read the minimum PHP version
+        id: php
         run: |
-          export RELEASE_DIR="$RUNNER_TEMP/htl-release"
-          python3 - <<'PY'
-          import json, os, pathlib
-          manifest = json.loads((pathlib.Path(os.environ['RELEASE_DIR']) / 'manifest.json').read_bytes())
-          if os.environ['RELEASE_VERSION'] != manifest['version']:
-              raise SystemExit('The requested version does not match the built plugin.')
-          PY
+          minimum=$(sed -nE 's/^ \* Requires PHP: ([0-9]+\.[0-9]+(\.[0-9]+)?)$/\1/p' htl-shop-tools/htl-shop-tools.php)
+          [[ "$minimum" =~ ^[0-9]+\.[0-9]+(\.[0-9]+)?$ ]]
+          echo "version=$minimum" >> "$GITHUB_OUTPUT"
 
-          remote_branch=$(git ls-remote --heads origin refs/heads/published)
-          if [ -n "$remote_branch" ]; then
-            git fetch --depth=1 origin refs/heads/published
-            git switch --detach FETCH_HEAD
-            python3 - <<'PY'
-          import json, os, pathlib
-          previous = json.loads(pathlib.Path('manifest.json').read_bytes())
-          candidate = json.loads((pathlib.Path(os.environ['RELEASE_DIR']) / 'manifest.json').read_bytes())
-          version = lambda manifest: tuple(map(int, manifest['version'].split('.')))
-          if version(previous) > version(candidate) or (version(previous) == version(candidate) and previous != candidate):
-              raise SystemExit('Refusing to replace a newer release or change an existing release version.')
-          PY
-          else
-            git switch --orphan published
+      - name: Install the minimum supported PHP series
+        uses: shivammathur/setup-php@5f1304b0609e3fa262f44beac993bd4bafd5ce26 # v2
+        with:
+          php-version: ${{ steps.php.outputs.version }}
+          coverage: none
+          tools: none
+
+      - name: Lint plugin PHP
+        run: find htl-shop-tools -type f -name '*.php' -print0 | xargs -0 -n 1 php -l
+
+      - name: Prepare and record the immutable release
+        id: release
+        shell: bash
+        run: |
+          git fetch --no-tags origin refs/heads/published
+          published="$RUNNER_TEMP/htl-published"
+          git worktree add --detach "$published" FETCH_HEAD
+          manifest=$(python3 scripts/package-htl-shop-tools.py --published "$published")
+          if [[ -z "$manifest" ]]; then
+            exit 0
           fi
 
-          cp "$RELEASE_DIR/manifest.json" "$RELEASE_DIR/htl-shop-tools-$RELEASE_VERSION.zip" .
-          git add manifest.json "htl-shop-tools-$RELEASE_VERSION.zip"
-          if git diff --cached --quiet; then
-            echo "Version $RELEASE_VERSION is already available to JetServer."
-          else
-            git -c user.name='github-actions[bot]' \
+          version=$(jq -er '.version' "$manifest")
+          package="$published/pages/htl-shop-tools/htl-shop-tools-$version.zip"
+          package_sha256=$(jq -er '.sha256' "$manifest")
+          printf '%s  %s\n' "$package_sha256" "$package" | sha256sum --check --status
+
+          git -C "$published" add -- pages/htl-shop-tools release-state/htl-shop-tools.json
+          if ! git -C "$published" diff --cached --quiet; then
+            git -C "$published" -c user.name='github-actions[bot]' \
                 -c user.email='41898282+github-actions[bot]@users.noreply.github.com' \
-                commit -m "Publish HTL Shop Tools $RELEASE_VERSION"
-            git push origin HEAD:refs/heads/published
+                commit -m "Prepare HTL Shop Tools $version for GitHub Pages"
+            git -C "$published" push origin HEAD:refs/heads/published
           fi
 
-          for attempt in $(seq 1 58); do
-            if curl --fail --silent --max-time 10 -H 'Cache-Control: no-cache' \
-                https://th-lod.org/plugin-updates/htl-shop-tools/manifest.json \
-                --output "$RUNNER_TEMP/htl-live-manifest.json" && \
-                cmp -s "$RELEASE_DIR/manifest.json" "$RUNNER_TEMP/htl-live-manifest.json"; then
-              curl --fail --silent --show-error --max-time 20 -H 'Cache-Control: no-cache' \
-                  "https://th-lod.org/plugin-updates/htl-shop-tools/htl-shop-tools-$RELEASE_VERSION.zip" \
-                  --output "$RUNNER_TEMP/htl-live-package.zip"
-              cmp "$RELEASE_DIR/htl-shop-tools-$RELEASE_VERSION.zip" "$RUNNER_TEMP/htl-live-package.zip"
-              echo "Verified version $RELEASE_VERSION at th-lod.org."
+          manifest_sha256=$(sha256sum "$manifest" | cut -d ' ' -f 1)
+          published_commit=$(git -C "$published" rev-parse HEAD)
+          {
+            echo "version=$version"
+            echo "published_commit=$published_commit"
+            echo "manifest_sha256=$manifest_sha256"
+            echo "package_sha256=$package_sha256"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Upload the Pages artifact
+        if: steps.release.outputs.version != ''
+        uses: actions/upload-pages-artifact@7b1f4a764d45c48632c6b24a0339c27f5614fb0b # v4
+        with:
+          path: ${{ runner.temp }}/htl-published/pages
+
+  deploy:
+    needs: prepare
+    if: needs.prepare.outputs.version != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Read GitHub Pages configuration
+        uses: actions/configure-pages@983d7736d9b0ae728b81ab479565c72886d7745b # v5
+
+      - name: Confirm this artifact is still the current release
+        shell: bash
+        env:
+          PUBLISHED_COMMIT: ${{ needs.prepare.outputs.published_commit }}
+        run: |
+          current=$(git ls-remote --exit-code "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY.git" refs/heads/published)
+          if [[ "${current%%[[:space:]]*}" != "$PUBLISHED_COMMIT" ]]; then
+            echo 'The published branch changed after this artifact was prepared. Run the full workflow again.' >&2
+            exit 1
+          fi
+
+      - name: Deploy to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@d6db90164ac5ed86f2b6aed7e0febac5b3c0c03e # v4
+
+      - name: Verify the live HTTPS manifest and ZIP
+        shell: bash
+        env:
+          RELEASE_VERSION: ${{ needs.prepare.outputs.version }}
+          MANIFEST_SHA256: ${{ needs.prepare.outputs.manifest_sha256 }}
+          PACKAGE_SHA256: ${{ needs.prepare.outputs.package_sha256 }}
+        run: |
+          url=https://updates.th-lod.org/htl-shop-tools
+          verify_file() {
+            local name="$1" expected="$2" limit="$3" status
+            status=$(curl --fail --silent --show-error --proto '=https' --max-time 15 \
+              --max-filesize "$limit" -H 'Cache-Control: no-cache' --write-out '%{http_code}' \
+              --output "$RUNNER_TEMP/$name" \
+              "$url/$name") || return 1
+            [[ "$status" == 200 ]] && \
+              printf '%s  %s\n' "$expected" "$RUNNER_TEMP/$name" | sha256sum --check --status
+          }
+          for attempt in {1..40}; do
+            if verify_file manifest.json "$MANIFEST_SHA256" 16384 && \
+               verify_file "htl-shop-tools-$RELEASE_VERSION.zip" "$PACKAGE_SHA256" 20971520; then
+              echo "Verified HTL Shop Tools $RELEASE_VERSION at $url."
               exit 0
             fi
-            sleep 10
+            if [[ "$attempt" != 40 ]]; then
+              sleep 15
+            fi
           done
-          echo 'JetServer has not published the expected files yet.' >&2
+          echo 'GitHub Pages did not serve the expected manifest and ZIP over HTTPS.' >&2
           exit 1

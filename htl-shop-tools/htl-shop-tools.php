@@ -2,11 +2,11 @@
 /**
  * Plugin Name: כלי חנות – חיים של תורה
  * Description: ניהול משלוחים, הזמנות, תעודות אריזה, סדרות ומבצעים לחנות חיים של תורה.
- * Version: 2.0.7
+ * Version: 2.0.8
  * Requires at least: 6.5
  * Requires PHP: 8.1
  * Requires Plugins: woocommerce
- * Update URI: https://th-lod.org/plugin-updates/htl-shop-tools/
+ * Update URI: https://updates.th-lod.org/htl-shop-tools/
  * License: GPL-2.0-or-later
  * Text Domain: htl-shop-tools
  */
@@ -14,7 +14,7 @@
 defined( 'ABSPATH' ) || exit;
 
 define( 'HTL_SHOP_TOOLS_FILE', __FILE__ );
-define( 'HTL_SHOP_TOOLS_VERSION', '2.0.7' );
+define( 'HTL_SHOP_TOOLS_VERSION', '2.0.8' );
 
 require_once __DIR__ . '/updates.php';
 require_once __DIR__ . '/modules/shipping-email.php';
