@@ -10,90 +10,168 @@ const TEST = 'htl_shipping_email_last_test';
 const HOOK = 'htl_shipping_email_weekly';
 const GROUP = 'htl-shipping-email';
 const CLAIM_PREFIX = 'htl_shipping_email_week_';
+const LEGACY_ID = 'original';
+const WEEKDAYS = [ 7 => 'ראשון', 1 => 'שני', 2 => 'שלישי', 3 => 'רביעי', 4 => 'חמישי', 5 => 'שישי', 6 => 'שבת' ];
+const DEFAULT_STATUSES = [ 'wc-processing', 'wc-shipping-home', 'wc-pickup-point', 'wc-shipping' ];
+const DATE_FIELDS = [ 'date_paid' => 'שולמו בטווח', 'date_created' => 'נוצרו בטווח (כולל הזמנות שטרם שולמו)' ];
+const DELIVERY_FILTERS = [ 'shipping' => 'משלוח בלבד', 'pickup' => 'איסוף עצמי בלבד', 'any' => 'כל ההזמנות' ];
+const REPORT_TYPES = [ 'numbers' => 'כמות ומספרי הזמנות', 'count' => 'כמות בלבד', 'none' => 'מייל טקסט ללא דוח הזמנות' ];
 
 require_once __DIR__ . '/shipping-email-admin.php';
 
-function settings(): array {
-	return (array) get_option( SETTINGS, [] ) + [
-		'enabled'   => false,
-		'recipient' => '',
-		'time'      => '09:00',
+function defaults(): array {
+	return [
+		'enabled'     => false,
+		'to'          => [],
+		'cc'          => [],
+		'bcc'         => [],
+		'days'        => [ 2 ],
+		'time'        => '09:00',
+		'subject'     => 'עדכון משלוחים שבועי',
+		'message'     => '',
+		'statuses'    => DEFAULT_STATUSES,
+		'date_field'  => 'date_paid',
+		'lookback'    => 7,
+		'delivery'    => 'shipping',
+		'report_type' => 'numbers',
+		'print_link'  => true,
+		'send_empty'  => true,
 	];
+}
+
+function settings(): array {
+	$stored = (array) get_option( SETTINGS, [] );
+	if ( isset( $stored['emails'] ) && is_array( $stored['emails'] ) ) {
+		return array_map( static fn( array $email ): array => $email + defaults(), $stored['emails'] );
+	}
+	return [ LEGACY_ID => [
+		'enabled' => $stored['enabled'] ?? false,
+		'to'      => ! empty( $stored['recipient'] ) ? [ $stored['recipient'] ] : [],
+		'time'    => $stored['time'] ?? '09:00',
+	] + defaults() ];
 }
 
 function valid_time( string $value ): bool {
 	return preg_match( '/\A(?:[01][0-9]|2[0-3]):[0-5][0-9]\z/', $value ) === 1;
 }
 
+function selected_statuses( array $config ): array {
+	return array_values( array_intersect( $config['statuses'], array_keys( wc_get_order_statuses() ) ) );
+}
+
 function ready( array $config ): bool {
-	return is_email( $config['recipient'] ) && valid_time( $config['time'] );
+	if ( ! function_exists( 'wc_get_order_statuses' ) || ! $config['to'] || array_filter( $config['to'], 'is_email' ) !== $config['to']
+		|| ! $config['days'] || ! valid_time( $config['time'] ) || $config['subject'] === '' ) {
+		return false;
+	}
+	return $config['report_type'] === 'none'
+		? $config['message'] !== '' || $config['print_link']
+		: selected_statuses( $config ) !== [];
 }
 
 function timezone(): \DateTimeZone {
 	return new \DateTimeZone( 'Asia/Jerusalem' );
 }
 
-function next_slot( \DateTimeImmutable $now, string $send_time ): \DateTimeImmutable {
-	$now = $now->setTimezone( timezone() );
+function at_send_time( \DateTimeImmutable $day, string $send_time ): \DateTimeImmutable {
 	[ $hour, $minute ] = array_map( 'intval', explode( ':', $send_time ) );
-	$today = $now->setTime( $hour, $minute );
-	return $now->format( 'N' ) === '2' && $today > $now
-		? $today
-		: $now->modify( 'next Tuesday' )->setTime( $hour, $minute );
+	return $day->setTime( $hour, $minute );
+}
+
+function next_slot( \DateTimeImmutable $now, array $days, string $send_time ): \DateTimeImmutable {
+	$now = $now->setTimezone( timezone() );
+	$slot = at_send_time( $now, $send_time );
+	while ( $slot <= $now || ! in_array( (int) $slot->format( 'N' ), $days, true ) ) {
+		$slot = at_send_time( $slot->modify( '+1 day' ), $send_time );
+	}
+	return $slot;
+}
+
+function schedule_args( string $id, int $timestamp ): array {
+	// The original email can already have a queued action from before the upgrade.
+	return $id === LEGACY_ID ? [ $timestamp ] : [ $timestamp, $id ];
 }
 
 function ensure_schedule(): void {
-	$config = settings();
-	if ( ! $config['enabled'] || ! ready( $config ) || ! function_exists( 'as_schedule_single_action' ) ) {
+	if ( ! function_exists( 'as_schedule_single_action' ) ) {
 		return;
 	}
-	$timestamp = next_slot( new \DateTimeImmutable( 'now', timezone() ), $config['time'] )->getTimestamp();
-	if ( ! as_has_scheduled_action( HOOK, [ $timestamp ], GROUP ) ) {
-		as_schedule_single_action( $timestamp, HOOK, [ $timestamp ], GROUP, true );
+	$now = new \DateTimeImmutable( 'now', timezone() );
+	foreach ( settings() as $id => $config ) {
+		if ( ! $config['enabled'] || ! ready( $config ) ) {
+			continue;
+		}
+		$timestamp = next_slot( $now, $config['days'], $config['time'] )->getTimestamp();
+		$args = schedule_args( $id, $timestamp );
+		if ( ! as_has_scheduled_action( HOOK, $args, GROUP ) ) {
+			as_schedule_single_action( $timestamp, HOOK, $args, GROUP, true );
+		}
 	}
 }
 
-function cancel_schedule(): void {
-	if ( did_action( 'action_scheduler_init' ) && function_exists( 'as_unschedule_all_actions' ) ) {
-		as_unschedule_all_actions( HOOK );
+function cancel_schedule( ?string $id = null ): void {
+	if ( ! did_action( 'action_scheduler_init' ) || ! function_exists( 'as_get_scheduled_actions' ) ) {
+		return;
+	}
+	if ( $id === null ) {
+		as_unschedule_all_actions( HOOK, [], GROUP );
+		return;
+	}
+	$actions = as_get_scheduled_actions( [ 'hook' => HOOK, 'group' => GROUP, 'status' => 'pending', 'per_page' => -1 ] );
+	foreach ( $actions as $action ) {
+		$args = $action->get_args();
+		if ( ( $args[1] ?? LEGACY_ID ) === $id ) {
+			as_unschedule_action( HOOK, $args, GROUP );
+		}
 	}
 }
 
 add_action( 'action_scheduler_init', __NAMESPACE__ . '\\ensure_schedule' );
-register_deactivation_hook( HTL_SHOP_TOOLS_FILE, __NAMESPACE__ . '\\cancel_schedule' );
+register_deactivation_hook( HTL_SHOP_TOOLS_FILE, static function (): void { cancel_schedule(); } );
 
-function pending_orders( \DateTimeImmutable $end ): array {
-	$start = $end->modify( '-7 days' );
+function matches_delivery( \WC_Order $order, string $delivery ): bool {
+	if ( $delivery === 'any' ) {
+		return true;
+	}
+	foreach ( $order->get_shipping_methods() as $method ) {
+		$method_id = $method->get_method_id();
+		$is_pickup = in_array( $method_id, [ 'local_pickup', 'pickup_location' ], true );
+		if ( $method_id !== '' && ( $delivery === 'pickup' ) === $is_pickup ) {
+			return true;
+		}
+	}
+	return false;
+}
+
+function matching_orders( array $config, \DateTimeImmutable $end ): array {
+	$statuses = selected_statuses( $config );
+	if ( ! $statuses ) {
+		return [ 0, [] ];
+	}
+	$start = $end->modify( '-' . $config['lookback'] . ' days' );
 	$ids = wc_get_orders( [
-		'type'      => 'shop_order',
-		'status'    => [ 'wc-processing', 'wc-shipping-home', 'wc-pickup-point', 'wc-shipping' ],
-		'date_paid' => $start->getTimestamp() . '...' . ( $end->getTimestamp() - 1 ),
-		'orderby'   => 'ID',
-		'order'     => 'DESC',
-		'limit'     => -1,
-		'return'    => 'ids',
+		'type'                => 'shop_order',
+		'status'              => $statuses,
+		$config['date_field'] => $start->getTimestamp() . '...' . ( $end->getTimestamp() - 1 ),
+		'orderby'             => 'ID',
+		'order'               => 'DESC',
+		'limit'               => -1,
+		'return'              => 'ids',
 	] );
+	$statuses = array_map( static fn( string $status ): string => substr( $status, 3 ), $statuses );
 	$count = 0;
 	$numbers = [];
 	foreach ( $ids as $id ) {
 		$order = wc_get_order( $id );
-		if ( ! $order || ! $order->has_status( [ 'processing', 'shipping-home', 'pickup-point', 'shipping' ] )
-			|| $order->get_meta( 'cardcom_charge_captured' ) === 'no'
-			|| $order->get_meta( '_set_Capture_Charge' ) === '1'
-			|| $order->get_meta( '_th_lod_cheetah_test_order' ) === 'yes' ) {
+		if ( ! $order || ! $order->has_status( $statuses ) || $order->get_meta( '_th_lod_cheetah_test_order' ) === 'yes'
+			|| ( $config['date_field'] === 'date_paid' && ( $order->get_meta( 'cardcom_charge_captured' ) === 'no'
+				|| $order->get_meta( '_set_Capture_Charge' ) === '1' ) ) || ! matches_delivery( $order, $config['delivery'] ) ) {
 			continue;
 		}
-
-		foreach ( $order->get_shipping_methods() as $method ) {
-			if ( in_array( $method->get_method_id(), [ '', 'local_pickup', 'pickup_location' ], true ) ) {
-				continue;
-			}
-			++$count;
-			if ( count( $numbers ) < 10 ) {
-				$number = (string) $order->get_order_number();
-				$numbers[] = '#' . ( preg_match( '/\A[\pL\pN_-]{1,30}\z/u', $number ) ? $number : $id );
-			}
-			break;
+		++$count;
+		if ( $config['report_type'] === 'numbers' && count( $numbers ) < 10 ) {
+			$number = (string) $order->get_order_number();
+			$numbers[] = '#' . ( preg_match( '/\A[\pL\pN_-]{1,30}\z/u', $number ) ? $number : $id );
 		}
 	}
 	return [ $count, $numbers ];
@@ -101,21 +179,43 @@ function pending_orders( \DateTimeImmutable $end ): array {
 
 function summary( int $count, array $numbers ): string {
 	if ( $count === 0 ) {
-		return 'אין הזמנות חדשות שממתינות למשלוח.';
+		return 'אין הזמנות שתואמות לסינון שנבחר.';
+	}
+	$text = 'הזמנות שתואמות לסינון שנבחר: ' . $count . '.';
+	if ( ! $numbers ) {
+		return $text;
 	}
 	$remaining = $count - count( $numbers );
-	return 'הזמנות חדשות שממתינות למשלוח: ' . $count . '. מספרי הזמנות: ' . implode( ', ', $numbers )
+	return $text . ' מספרי הזמנות: ' . implode( ', ', $numbers )
 		. ( $remaining > 0 ? ' ועוד ' . $remaining : '' ) . '.';
 }
 
-function send( string $recipient, string $subject, string $summary ): bool {
-	$print_url = \HTL\Shop\page_url( 'orders' ) . '#th-lod-cheetah-dashboard';
-	$message = sprintf(
-		'<div lang="he" dir="rtl"><p>%s</p><p><a href="%s">להדפסת מסמכי המשלוח</a></p></div>',
-		esc_html( $summary ),
-		esc_url( $print_url )
-	);
-	return wp_mail( $recipient, $subject, $message, [ 'Content-Type: text/html; charset=UTF-8' ] );
+function send( array $config, string $report = '', bool $test = false ): bool {
+	$sections = [];
+	if ( $test ) {
+		$sections[] = '<p>זהו מייל בדיקה. נתוני ההזמנות המוצגים להמחשה בלבד.</p>';
+	}
+	foreach ( [ $config['message'], $report ] as $text ) {
+		if ( $text !== '' ) {
+			$sections[] = '<p>' . nl2br( esc_html( $text ) ) . '</p>';
+		}
+	}
+	if ( $config['print_link'] ) {
+		$print_url = \HTL\Shop\page_url( 'orders' ) . '#th-lod-cheetah-dashboard';
+		$sections[] = '<p><a href="' . esc_url( $print_url ) . '">להדפסת מסמכי המשלוח</a></p>';
+	}
+	$headers = [ 'Content-Type: text/html; charset=UTF-8' ];
+	foreach ( [ 'cc' => 'Cc', 'bcc' => 'Bcc' ] as $field => $header ) {
+		if ( $config[ $field ] ) {
+			$headers[] = $header . ': ' . implode( ', ', $config[ $field ] );
+		}
+	}
+	$subject = ( $test ? 'בדיקה: ' : '' ) . $config['subject'];
+	return wp_mail( $config['to'], $subject, '<div lang="he" dir="rtl">' . implode( '', $sections ) . '</div>', $headers );
+}
+
+function option_key( string $option, string $id ): string {
+	return $id === LEGACY_ID ? $option : $option . '_' . $id;
 }
 
 function record( string $option, string $error, array $details = [] ): void {
@@ -125,47 +225,60 @@ function record( string $option, string $error, array $details = [] ): void {
 	update_option( $option, [ 'time' => time(), 'error' => $error ] + $details, false );
 }
 
-function send_test( array $config ): bool {
+function send_test( string $id, array $config ): bool {
+	$report = $config['report_type'] === 'none' ? '' : summary( 2, $config['report_type'] === 'numbers' ? [ '#101', '#102' ] : [] );
 	try {
-		$sent = send( $config['recipient'], 'בדיקה: עדכון משלוחים', 'זהו מייל בדיקה של עדכון המשלוחים השבועי.' );
+		$sent = send( $config, $report, true );
 	} catch ( \Throwable $error ) {
 		$sent = false;
 	}
-	record( TEST, $sent ? '' : 'שליחת מייל הבדיקה נכשלה. בדקו את הגדרות הדואר של האתר.' );
+	record( option_key( TEST, $id ), $sent ? '' : 'שליחת מייל הבדיקה נכשלה. בדקו את הגדרות הדואר של האתר.' );
 	return $sent;
 }
 
-function run_weekly( int $timestamp, ?\DateTimeImmutable $now = null ): void {
-	$config = settings();
-	if ( ! $config['enabled'] || ! ready( $config ) ) {
+function run_weekly( int $timestamp, string $id = LEGACY_ID, ?\DateTimeImmutable $now = null ): void {
+	$config = settings()[ $id ] ?? null;
+	if ( ! $config || ! $config['enabled'] || ! ready( $config ) ) {
 		return;
 	}
 	ensure_schedule();
 	$now = ( $now ?? new \DateTimeImmutable( 'now', timezone() ) )->setTimezone( timezone() );
 	$slot = ( new \DateTimeImmutable( '@' . $timestamp ) )->setTimezone( timezone() );
-	if ( $slot->format( 'N H:i' ) !== '2 ' . $config['time'] || $slot > $now || $slot->format( 'Y-m-d' ) !== $now->format( 'Y-m-d' ) ) {
+	if ( ! in_array( (int) $slot->format( 'N' ), $config['days'], true ) || at_send_time( $slot, $config['time'] ) != $slot
+		|| $slot > $now || $slot->format( 'Y-m-d' ) !== $now->format( 'Y-m-d' ) ) {
 		return;
 	}
 
-	$claim = CLAIM_PREFIX . $slot->format( 'Ymd' );
+	$prefix = CLAIM_PREFIX . ( $id === LEGACY_ID ? '' : $id . '_' );
+	$claim = $prefix . $slot->format( 'Ymd' );
 	// Keep the claim after a mail error because the transport may have already accepted the message.
 	if ( ! add_option( $claim, '1', '', false ) ) {
 		return;
 	}
-	$last = (array) get_option( REPORT, [] );
-	if ( ! empty( $last['claim'] ) && preg_match( '/\A' . CLAIM_PREFIX . '[0-9]{8}\z/', $last['claim'] ) ) {
+	$option = option_key( REPORT, $id );
+	$last = (array) get_option( $option, [] );
+	if ( isset( $last['claim'] ) && $last['claim'] !== $claim
+		&& preg_match( '/\A' . preg_quote( $prefix, '/' ) . '[0-9]{8}\z/', $last['claim'] ) ) {
 		delete_option( $last['claim'] );
 	}
 	$details = [ 'claim' => $claim ];
 	try {
-		[ $count, $numbers ] = pending_orders( $slot );
-		$details['count'] = $count;
-		$sent = send( $config['recipient'], 'עדכון משלוחים שבועי', summary( $count, $numbers ) );
-		$error = $sent ? '' : 'שליחת עדכון המשלוחים במייל נכשלה. בדקו את הגדרות הדואר של האתר.';
+		$report = '';
+		if ( $config['report_type'] !== 'none' ) {
+			[ $count, $numbers ] = matching_orders( $config, $slot );
+			$details['count'] = $count;
+			if ( $count === 0 && ! $config['send_empty'] ) {
+				record( $option, '', $details + [ 'skipped' => true ] );
+				return;
+			}
+			$report = summary( $count, $numbers );
+		}
+		$sent = send( $config, $report );
+		$error = $sent ? '' : 'שליחת העדכון במייל נכשלה. בדקו את הגדרות הדואר של האתר.';
 	} catch ( \Throwable $exception ) {
-		$error = 'הכנת עדכון המשלוחים או שליחתו נכשלה. בדקו את יומן WooCommerce.';
+		$error = 'הכנת העדכון או שליחתו נכשלה. בדקו את יומן WooCommerce.';
 	}
-	record( REPORT, $error, $details );
+	record( $option, $error, $details );
 }
 
-add_action( HOOK, __NAMESPACE__ . '\\run_weekly' );
+add_action( HOOK, __NAMESPACE__ . '\\run_weekly', 10, 2 );
