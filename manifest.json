@@ -1,0 +1,7 @@
+{
+  "version": "2.0.7",
+  "package": "https://th-lod.org/plugin-updates/htl-shop-tools/htl-shop-tools-2.0.7.zip",
+  "requires": "6.5",
+  "requires_php": "8.1",
+  "sha256": "a9df99a5b1af9039c7546130a27302e7e1a3c68593f0acc8ca9f309e34f09b0e"
+}
