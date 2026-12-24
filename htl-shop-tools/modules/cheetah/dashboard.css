@@ -1,0 +1,84 @@
+.th-lod-cheetah-dashboard .th-lod-dashboard-filter,
+.th-lod-dashboard-tools {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: .5rem .7rem;
+    margin-block: 1rem;
+}
+.th-lod-dashboard-table {
+    overflow-x: auto;
+}
+.th-lod-dashboard-table table {
+    min-width: 43rem;
+}
+.th-lod-dashboard-tracking small {
+    color: #46545f;
+    display: block;
+}
+.th-lod-dashboard-pages {
+    margin-block: 1rem;
+}
+#th-lod-dashboard-feedback ul {
+    list-style: disc;
+    padding-inline-start: 1.5rem;
+}
+#th-lod-label-sheet {
+    width: min(32rem, calc(100vw - 2rem));
+    max-height: calc(100dvh - 2rem);
+    overflow: auto;
+    box-sizing: border-box;
+    border: 1px solid #8da5b3;
+    border-radius: .6rem;
+    padding: 1rem 1.25rem;
+    background: #fff;
+    color: #1d2f3a;
+}
+#th-lod-label-sheet::backdrop {
+    background: #182a3699;
+}
+.th-lod-label-grid {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: .4rem;
+    margin-block: .75rem;
+}
+.th-lod-label-grid label {
+    display: flex;
+    gap: .5rem;
+    align-items: center;
+    padding: .5rem;
+    min-height: 2rem;
+    box-sizing: border-box;
+    border: 1px solid #abc0cb;
+    border-radius: .25rem;
+    cursor: pointer;
+}
+.th-lod-label-grid label:has(input:checked) {
+    background: #e8f3fa;
+    border-color: #24638a;
+}
+#th-lod-label-sheet input[type="number"] {
+    width: 4.5rem;
+}
+
+@container (max-width: 560px) {
+    .th-lod-dashboard-table table { min-width: 0; }
+    .th-lod-dashboard-table thead { display: none; }
+    .th-lod-dashboard-table tbody { display: block; }
+    .th-lod-dashboard-table tr {
+        border-block-end: 1px solid #d3dedb;
+        display: grid;
+        gap: 0.25rem 0.5rem;
+        grid-template-columns: repeat(2,minmax(0,1fr));
+        padding: 0.625rem;
+    }
+    .th-lod-dashboard-table tr:last-child { border-block-end: 0; }
+    .th-lod-dashboard-table tbody :is(th,td) { min-inline-size: 0; overflow-wrap: anywhere; padding: 0.125rem; }
+    .th-lod-dashboard-table [data-label]::before {
+        color: #506467;
+        content: attr(data-label);
+        display: block;
+        font-size: 0.875em;
+    }
+}

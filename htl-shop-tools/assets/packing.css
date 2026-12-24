@@ -1,0 +1,26 @@
+@page { size: A4; margin: 14mm; }
+* { box-sizing: border-box; }
+body { background: #eef3f1; color: #192b2c; font: 15px/1.5 Arial, sans-serif; margin: 0; }
+.htl-print-tools { align-items: center; background: #fff; display: flex; flex-wrap: wrap; gap: 1rem; justify-content: center; padding: 0.75rem; }
+.htl-print-tools button { background: #16665d; border: 0; border-radius: 0.375rem; color: #fff; cursor: pointer; font: inherit; padding: 0.5rem 0.75rem; }
+.htl-slip { background: #fff; border: 1px solid #d4dedb; margin: 1rem auto; max-width: 210mm; overflow-wrap: anywhere; padding: clamp(1rem, 5vw, 14mm); }
+.htl-slip-heading { align-items: start; border-block-end: 2px solid #245950; display: flex; gap: 1rem; justify-content: space-between; padding-block-end: 0.75rem; }
+.htl-slip-heading strong { font-size: 1.125rem; }
+.htl-slip-heading img { flex: none; object-fit: contain; }
+.htl-slip h1 { font-size: 1.65rem; line-height: 1.2; margin: 0.75rem 0; }
+.htl-slip dl { display: flex; flex-wrap: wrap; gap: 0.75rem 1.5rem; }
+.htl-slip dt { color: #425452; font-size: 0.875rem; }
+.htl-slip dd { font-weight: 700; margin: 0; }
+.htl-slip table { border-collapse: collapse; width: 100%; }
+.htl-slip th, .htl-slip td { border-block-end: 1px solid #c8d4d0; padding: 0.4rem; text-align: start; }
+.htl-slip th:last-child, .htl-slip td:last-child { inline-size: 5rem; text-align: center; }
+.htl-slip footer { margin-block-start: 1rem; }
+@media print {
+    body { background: #fff; }
+    .htl-print-tools { display: none; }
+    .htl-slip { border: 0; margin: 0; max-width: none; padding: 0; }
+    .htl-slip + .htl-slip { break-before: page; }
+    .htl-slip-heading, .htl-slip tr { break-inside: avoid; }
+    .htl-slip h1, .htl-slip thead { break-after: avoid; }
+    .htl-slip thead { display: table-header-group; }
+}

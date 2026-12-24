@@ -1,0 +1,38 @@
+name: Publish HTL Shop Tools
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: Plugin version to publish
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: th-lod-plugin-updates
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Check out the plugin
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+
+      - name: Build the release
+        run: python3 scripts/package-htl-shop-tools.py --output release
+
+      - name: Publish and verify the release
+        env:
+          RELEASE_VERSION: ${{ inputs.version }}
+          HTL_FTPS_HOST: ${{ vars.HTL_FTPS_HOST }}
+          HTL_FTPS_USER: ${{ vars.HTL_FTPS_USER }}
+          HTL_FTPS_PASSWORD: ${{ secrets.HTL_FTPS_PASSWORD }}
+        run: python3 scripts/publish-htl-shop-tools.py release
