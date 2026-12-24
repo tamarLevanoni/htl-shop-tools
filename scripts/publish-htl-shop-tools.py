@@ -20,6 +20,16 @@ MANIFEST = "manifest.json"
 VERSION_PATTERN = r"[0-9]+\.[0-9]+\.[0-9]+"
 
 
+class PassiveTLS(ftplib.FTP_TLS):
+    def makepasv(self):
+        # EPSV keeps the data connection on the same host as the TLS control connection.
+        try:
+            response = self.sendcmd("EPSV")
+        except ftplib.error_perm:
+            return super().makepasv()
+        return ftplib.parse229(response, self.sock.getpeername())
+
+
 def version_number(value):
     if not isinstance(value, str) or not re.fullmatch(VERSION_PATTERN, value):
         raise SystemExit("Expected a plugin version in X.Y.Z form.")
@@ -31,12 +41,12 @@ def publish_file(ftp, name, data):
     try:
         ftp.storbinary(f"STOR {temporary}", io.BytesIO(data))
         ftp.rename(temporary, name)
-    finally:
+    except Exception:
         try:
             ftp.delete(temporary)
-        except ftplib.error_perm as error:
-            if not str(error).startswith("550"):
-                raise
+        except ftplib.all_errors:
+            pass
+        raise
 
 
 def remote_size(ftp, name):
@@ -82,7 +92,7 @@ def main():
     ):
         raise SystemExit("The built plugin does not match its manifest.")
 
-    with ftplib.FTP_TLS(context=ssl.create_default_context(), timeout=20) as ftp:
+    with PassiveTLS(context=ssl.create_default_context(), timeout=20) as ftp:
         ftp.connect(os.environ["HTL_FTPS_HOST"], 21)
         ftp.login(os.environ["HTL_FTPS_USER"], os.environ["HTL_FTPS_PASSWORD"])
         ftp.prot_p()
