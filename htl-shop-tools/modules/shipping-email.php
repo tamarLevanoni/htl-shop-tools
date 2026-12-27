@@ -15,7 +15,12 @@ const WEEKDAYS = [ 7 => 'ראשון', 1 => 'שני', 2 => 'שלישי', 3 => 'ר
 const DEFAULT_STATUSES = [ 'wc-processing', 'wc-shipping-home', 'wc-pickup-point', 'wc-shipping' ];
 const DATE_FIELDS = [ 'date_paid' => 'שולמו בטווח', 'date_created' => 'נוצרו בטווח (כולל הזמנות שטרם שולמו)' ];
 const DELIVERY_FILTERS = [ 'shipping' => 'משלוח בלבד', 'pickup' => 'איסוף עצמי בלבד', 'any' => 'כל ההזמנות' ];
-const REPORT_TYPES = [ 'numbers' => 'כמות ומספרי הזמנות', 'count' => 'כמות בלבד', 'none' => 'מייל טקסט ללא דוח הזמנות' ];
+const REPORT_TYPES = [
+	'details'      => 'כמות ופירוט לכל הזמנה',
+	'numbers_only' => 'כמות ומספרי הזמנות',
+	'count'        => 'כמות בלבד',
+	'none'         => 'מייל טקסט ללא דוח הזמנות',
+];
 
 require_once __DIR__ . '/shipping-email-admin.php';
 
@@ -33,7 +38,7 @@ function defaults(): array {
 		'date_field'  => 'date_paid',
 		'lookback'    => 7,
 		'delivery'    => 'shipping',
-		'report_type' => 'numbers',
+		'report_type' => 'numbers_only',
 		'print_link'  => true,
 		'send_empty'  => true,
 	];
@@ -42,12 +47,21 @@ function defaults(): array {
 function settings(): array {
 	$stored = (array) get_option( SETTINGS, [] );
 	if ( isset( $stored['emails'] ) && is_array( $stored['emails'] ) ) {
-		return array_map( static fn( array $email ): array => $email + defaults(), $stored['emails'] );
+		$emails = [];
+		foreach ( $stored['emails'] as $id => $email ) {
+			// Upgrade the original weekly report while preserving number-only reports for other emails.
+			if ( ( $email['report_type'] ?? 'numbers' ) === 'numbers' ) {
+				$email['report_type'] = $id === LEGACY_ID ? 'details' : 'numbers_only';
+			}
+			$emails[ $id ] = $email + defaults();
+		}
+		return $emails;
 	}
 	return [ LEGACY_ID => [
-		'enabled' => $stored['enabled'] ?? false,
-		'to'      => ! empty( $stored['recipient'] ) ? [ $stored['recipient'] ] : [],
-		'time'    => $stored['time'] ?? '09:00',
+		'enabled'     => $stored['enabled'] ?? false,
+		'to'          => ! empty( $stored['recipient'] ) ? [ $stored['recipient'] ] : [],
+		'time'        => $stored['time'] ?? '09:00',
+		'report_type' => 'details',
 	] + defaults() ];
 }
 
@@ -143,10 +157,27 @@ function matches_delivery( \WC_Order $order, string $delivery ): bool {
 	return false;
 }
 
+function order_details( \WC_Order $order ): array {
+	$date = $order->get_date_created();
+	$items = [];
+	foreach ( $order->get_items( 'line_item' ) as $item ) {
+		$items[] = [ $item->get_name(), $item->get_quantity() ];
+	}
+	return [
+		'number'    => $order->get_order_number(),
+		'recipient' => trim( $order->get_formatted_shipping_full_name() ) ?: trim( $order->get_formatted_billing_full_name() ),
+		'date'      => $date ? wp_date( 'd/m/Y', $date->getTimestamp(), timezone() ) : '',
+		'status'    => wc_get_order_status_name( $order->get_status() ),
+		'delivery'  => $order->get_shipping_method(),
+		'url'       => $order->get_edit_order_url(),
+		'items'     => $items,
+	];
+}
+
 function matching_orders( array $config, \DateTimeImmutable $end ): array {
 	$statuses = selected_statuses( $config );
 	if ( ! $statuses ) {
-		return [ 0, [] ];
+		return [ 0, [], [] ];
 	}
 	$start = $end->modify( '-' . $config['lookback'] . ' days' );
 	$ids = wc_get_orders( [
@@ -161,6 +192,7 @@ function matching_orders( array $config, \DateTimeImmutable $end ): array {
 	$statuses = array_map( static fn( string $status ): string => substr( $status, 3 ), $statuses );
 	$count = 0;
 	$numbers = [];
+	$orders = [];
 	foreach ( $ids as $id ) {
 		$order = wc_get_order( $id );
 		if ( ! $order || ! $order->has_status( $statuses ) || $order->get_meta( '_th_lod_cheetah_test_order' ) === 'yes'
@@ -169,12 +201,14 @@ function matching_orders( array $config, \DateTimeImmutable $end ): array {
 			continue;
 		}
 		++$count;
-		if ( $config['report_type'] === 'numbers' && count( $numbers ) < 10 ) {
+		if ( $config['report_type'] === 'details' ) {
+			$orders[] = order_details( $order );
+		} elseif ( $config['report_type'] === 'numbers_only' && count( $numbers ) < 10 ) {
 			$number = (string) $order->get_order_number();
 			$numbers[] = '#' . ( preg_match( '/\A[\pL\pN_-]{1,30}\z/u', $number ) ? $number : $id );
 		}
 	}
-	return [ $count, $numbers ];
+	return [ $count, $numbers, $orders ];
 }
 
 function summary( int $count, array $numbers ): string {
@@ -190,7 +224,38 @@ function summary( int $count, array $numbers ): string {
 		. ( $remaining > 0 ? ' ועוד ' . $remaining : '' ) . '.';
 }
 
-function send( array $config, string $report = '', bool $test = false ): bool {
+function render_order_details( array $orders ): string {
+	$html = '';
+	foreach ( $orders as $order ) {
+		$number = '<bdi>#' . esc_html( $order['number'] ) . '</bdi>';
+		$url = esc_url( $order['url'] );
+		if ( $url !== '' ) {
+			$number = '<a href="' . $url . '">' . $number . '</a>';
+		}
+		$html .= '<h3>הזמנה ' . $number . '</h3><p>';
+		$fields = [
+			'שם המקבל'    => $order['recipient'],
+			'תאריך הזמנה' => $order['date'],
+			'סטטוס'       => $order['status'],
+			'שיטת מסירה'  => $order['delivery'],
+		];
+		$lines = [];
+		foreach ( $fields as $label => $value ) {
+			$lines[] = esc_html( $label . ': ' . ( $value !== '' ? $value : 'לא צוין' ) );
+		}
+		$html .= implode( '<br>', $lines ) . '</p>';
+		if ( $order['items'] ) {
+			$html .= '<ul>';
+			foreach ( $order['items'] as [ $name, $quantity ] ) {
+				$html .= '<li>' . esc_html( $name . ' × ' . $quantity ) . '</li>';
+			}
+			$html .= '</ul>';
+		}
+	}
+	return $html;
+}
+
+function send( array $config, string $report = '', array $orders = [], bool $test = false ): bool {
 	$sections = [];
 	if ( $test ) {
 		$sections[] = '<p>זהו מייל בדיקה. נתוני ההזמנות המוצגים להמחשה בלבד.</p>';
@@ -200,6 +265,7 @@ function send( array $config, string $report = '', bool $test = false ): bool {
 			$sections[] = '<p>' . nl2br( esc_html( $text ) ) . '</p>';
 		}
 	}
+	$sections[] = render_order_details( $orders );
 	if ( $config['print_link'] ) {
 		$print_url = \HTL\Shop\page_url( 'orders' ) . '#th-lod-cheetah-dashboard';
 		$sections[] = '<p><a href="' . esc_url( $print_url ) . '">להדפסת מסמכי המשלוח</a></p>';
@@ -226,9 +292,23 @@ function record( string $option, string $error, array $details = [] ): void {
 }
 
 function send_test( string $id, array $config ): bool {
-	$report = $config['report_type'] === 'none' ? '' : summary( 2, $config['report_type'] === 'numbers' ? [ '#101', '#102' ] : [] );
+	$type = $config['report_type'];
+	$report = $type === 'none' ? '' : summary( 2, $type === 'numbers_only' ? [ '#101', '#102' ] : [] );
+	$orders = [];
+	if ( $type === 'details' ) {
+		$example = [
+			'date'     => wp_date( 'd/m/Y', null, timezone() ),
+			'status'   => 'בטיפול',
+			'delivery' => 'משלוח עד הבית',
+			'url'      => '',
+		];
+		$orders = [
+			[ 'number' => 101, 'recipient' => 'מקבל לדוגמה א׳', 'items' => [ [ 'ספר לדוגמה א׳', 2 ] ] ] + $example,
+			[ 'number' => 102, 'recipient' => 'מקבל לדוגמה ב׳', 'items' => [ [ 'ספר לדוגמה ב׳', 1 ] ] ] + $example,
+		];
+	}
 	try {
-		$sent = send( $config, $report, true );
+		$sent = send( $config, $report, $orders, true );
 	} catch ( \Throwable $error ) {
 		$sent = false;
 	}
@@ -264,8 +344,9 @@ function run_weekly( int $timestamp, string $id = LEGACY_ID, ?\DateTimeImmutable
 	$details = [ 'claim' => $claim ];
 	try {
 		$report = '';
+		$orders = [];
 		if ( $config['report_type'] !== 'none' ) {
-			[ $count, $numbers ] = matching_orders( $config, $slot );
+			[ $count, $numbers, $orders ] = matching_orders( $config, $slot );
 			$details['count'] = $count;
 			if ( $count === 0 && ! $config['send_empty'] ) {
 				record( $option, '', $details + [ 'skipped' => true ] );
@@ -273,7 +354,7 @@ function run_weekly( int $timestamp, string $id = LEGACY_ID, ?\DateTimeImmutable
 			}
 			$report = summary( $count, $numbers );
 		}
-		$sent = send( $config, $report );
+		$sent = send( $config, $report, $orders );
 		$error = $sent ? '' : 'שליחת העדכון במייל נכשלה. בדקו את הגדרות הדואר של האתר.';
 	} catch ( \Throwable $exception ) {
 		$error = 'הכנת העדכון או שליחתו נכשלה. בדקו את יומן WooCommerce.';

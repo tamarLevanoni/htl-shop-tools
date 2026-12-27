@@ -2,7 +2,7 @@
 /**
  * Plugin Name: כלי חנות – חיים של תורה
  * Description: ניהול משלוחים, הזמנות, תעודות אריזה, סדרות ומבצעים לחנות חיים של תורה.
- * Version: 2.0.8
+ * Version: 2.0.10
  * Requires at least: 6.5
  * Requires PHP: 8.1
  * Requires Plugins: woocommerce
@@ -14,7 +14,7 @@
 defined( 'ABSPATH' ) || exit;
 
 define( 'HTL_SHOP_TOOLS_FILE', __FILE__ );
-define( 'HTL_SHOP_TOOLS_VERSION', '2.0.8' );
+define( 'HTL_SHOP_TOOLS_VERSION', '2.0.10' );
 
 require_once __DIR__ . '/updates.php';
 require_once __DIR__ . '/modules/shipping-email.php';

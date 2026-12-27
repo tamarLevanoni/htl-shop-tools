@@ -204,6 +204,7 @@ function render_email( string $id, array $config, bool $open ): void {
 				<label>טווח בדיקה (ימים)<input type="number" name="lookback" min="1" max="90" required value="<?php echo esc_attr( $config['lookback'] ); ?>"></label>
 				<?php render_select( 'delivery', 'סוג מסירה', DELIVERY_FILTERS, $config['delivery'] ); ?>
 			</div>
+			<p class="description">דוח מפורט כולל את שם המקבל, תאריך ההזמנה, הסטטוס, שיטת המסירה, הפריטים והכמויות וקישור להזמנה ב־WooCommerce.</p>
 			<p class="description">כדי לכלול הזמנות שטרם שולמו, בחרו ״נוצרו בטווח״ בסינון התאריך.</p>
 			<p><label><input type="checkbox" name="print_link" value="1" <?php checked( $config['print_link'] ); ?>> הוספת קישור להדפסת מסמכי משלוח</label></p>
 			<p><label><input type="checkbox" name="send_empty" value="1" <?php checked( $config['send_empty'] ); ?>> שליחת דוח גם כשאין הזמנות תואמות</label></p>
