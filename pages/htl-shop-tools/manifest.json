@@ -1,7 +1,7 @@
 {
-  "version": "2.0.10",
-  "package": "https://updates.th-lod.org/htl-shop-tools/htl-shop-tools-2.0.10.zip",
+  "version": "2.1.5",
+  "package": "https://updates.th-lod.org/htl-shop-tools/htl-shop-tools-2.1.5.zip",
   "requires": "6.5",
   "requires_php": "8.1",
-  "sha256": "0040f3b60cceb08eb63a4a2a74f26548af9a5d550842d68df84120cd96803dd4"
+  "sha256": "c7064681e104ba9e7380f983312d015a89619a7f56bd06773af8df3aa4f51b3f"
 }
