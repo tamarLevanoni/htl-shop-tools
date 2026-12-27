@@ -2,7 +2,7 @@
 
 namespace HTL\Shop;
 
-use function ThLod\Cheetah\{active_mode, live_shipment, mark_shipment_handed_off, posted_setting, read_shipment_label, refresh_tracking, saved_tracking, settings};
+use function ThLod\Cheetah\{active_mode, apply_pickup_status, check_shipment_reference, completion_outcome, confirm_shipment_completion, create_shipment, eligible_order, live_shipment, mark_shipment_handed_off, open_shipment_reference, pickup_status_available, posted_setting, read_shipment_label, refresh_tracking, saved_tracking, settings, shipment_lock, shipment_reference, tracking_outcome_label};
 
 defined('ABSPATH') || exit;
 
@@ -12,13 +12,13 @@ const DASHBOARD_LIMIT = PACKING_LIMIT;
 function dashboard_assets(): void
 {
     wp_enqueue_style('th-lod-cheetah-dashboard', plugins_url('dashboard.css', __FILE__), [], HTL_SHOP_TOOLS_VERSION);
-    wp_register_script('th-lod-cheetah-pdf-lib', plugins_url('vendor/pdf-lib.min.js', __FILE__), [], '1.17.1', true);
-    wp_register_script('th-lod-cheetah-label-sheet', plugins_url('label-sheet.js', __FILE__), ['th-lod-cheetah-pdf-lib'], '0.3.3', true);
-    wp_enqueue_script('th-lod-cheetah-dashboard', plugins_url('dashboard.js', __FILE__), ['th-lod-cheetah-label-sheet'], HTL_SHOP_TOOLS_VERSION, true);
+    wp_enqueue_script('th-lod-cheetah-dashboard', plugins_url('dashboard.js', __FILE__), [], HTL_SHOP_TOOLS_VERSION, true);
     wp_localize_script('th-lod-cheetah-dashboard', 'thLodCheetahDashboard', [
         'url' => admin_url('admin-ajax.php'),
         'action' => DASHBOARD_ACTION,
         'nonce' => wp_create_nonce(DASHBOARD_ACTION),
+        'pdfLibrary' => add_query_arg('ver', '1.17.1', plugins_url('vendor/pdf-lib.min.js', __FILE__)),
+        'labelSheet' => add_query_arg('ver', HTL_SHOP_TOOLS_VERSION, plugins_url('label-sheet.js', __FILE__)),
     ]);
 }
 
@@ -32,10 +32,18 @@ function dashboard_page(): void
     foreach (wc_get_order_statuses() as $key => $label) {
         $statuses[substr($key, 3)] = $label;
     }
-    $shipping = array_intersect(['processing', 'shipping-home', 'pickup-point', 'shipping', 'send'], array_keys($statuses));
+    $operations = operation_settings();
+    $groups = [
+        'pickup-orders' => ['איסוף עצמי לפי מוקד', ['self-pickup', 'self-pickup-lod', 'self-pickup-betel', 'self-pickup-sdero']],
+        'all' => ['כל הסטטוסים', array_keys($statuses)],
+    ];
     $selected = isset($_GET['shipment_status']) && is_string($_GET['shipment_status'])
-        ? sanitize_key(wp_unslash($_GET['shipment_status'])) : '';
-    $filter = $selected === 'all' ? array_keys($statuses) : (isset($statuses[$selected]) ? [$selected] : ($shipping ?: ['processing']));
+        ? sanitize_key(wp_unslash($_GET['shipment_status'])) : 'processing';
+    if (! isset($groups[$selected]) && ! isset($statuses[$selected])) {
+        $selected = 'processing';
+    }
+    $filter = $groups[$selected][1] ?? [$selected];
+    $filter = array_intersect($filter, array_keys($statuses)) ?: ['processing'];
     $page = isset($_GET['paged']) && is_scalar($_GET['paged']) ? max(1, absint($_GET['paged'])) : 1;
     $result = wc_get_orders([
         'status' => array_map(static fn (string $status): string => 'wc-' . $status, $filter),
@@ -48,28 +56,39 @@ function dashboard_page(): void
     ]);
     ?>
     <div class="wrap th-lod-cheetah-dashboard" id="th-lod-cheetah-dashboard" dir="rtl">
-        <h2>הזמנות</h2>
+        <div class="htl-heading">
+            <h2>הזמנות</h2>
+            <?php if (current_user_can('manage_woocommerce')) : ?>
+                <a href="<?php echo esc_url(page_url('shipping') . '#htl-operations-title'); ?>">הגדרות פעולות החנות</a>
+            <?php endif; ?>
+        </div>
         <form method="get" action="<?php echo esc_url(admin_url('admin.php')); ?>" class="th-lod-dashboard-filter">
             <input type="hidden" name="page" value="<?php echo esc_attr(\HTL\Shop\MENU); ?>">
             <input type="hidden" name="tab" value="orders">
             <label for="th-lod-shipment-status">סטטוס הזמנה</label>
             <select name="shipment_status" id="th-lod-shipment-status">
-                <option value="">טיפול והעברה</option>
-                <option value="all" <?php selected($selected, "all"); ?>>כל הסטטוסים</option>
+                <?php foreach ($groups as $value => [$label]) : ?>
+                    <option value="<?php echo esc_attr($value); ?>" <?php selected($selected, $value); ?>><?php echo esc_html($label); ?></option>
+                <?php endforeach; ?>
                 <?php foreach ($statuses as $value => $label) : ?>
                     <option value="<?php echo esc_attr($value); ?>" <?php selected($selected, $value); ?>><?php echo esc_html($label); ?></option>
                 <?php endforeach; ?>
             </select>
             <button class="button" type="submit">סינון</button>
             <span><?php echo esc_html(number_format_i18n($result->total)); ?> הזמנות</span>
+            <?php if (! $operations['background']) : ?><span class="htl-background-state">פעולות רקע כבויות</span><?php endif; ?>
         </form>
         <?php if (! $result->orders) : ?>
             <p>אין הזמנות בסטטוסים שנבחרו.</p>
         <?php else : ?>
             <div class="th-lod-dashboard-tools">
                 <label class="th-lod-select-all"><input id="th-lod-select-orders" type="checkbox"> בחירת כל ההזמנות בעמוד</label>
-                <button type="button" class="button button-primary" data-cheetah-action="handoff">סימון כהועברו למשלוח</button>
-                <button type="button" class="button" data-cheetah-action="refresh">רענון סטטוסים לנבחרות</button>
+                <?php if ($operations['handoff']) : ?>
+                    <button type="button" class="button" data-cheetah-action="handoff">סימון כהועברו למשלוח</button>
+                <?php endif; ?>
+                <?php if ($operations['tracking'] !== 'off' && settings()['mode'] !== 'off') : ?>
+                    <button type="button" class="button" data-cheetah-action="refresh">רענון מעקב לנבחרות</button>
+                <?php endif; ?>
                 <button type="button" class="button" data-cheetah-action="labels">מדבקות צ׳יטה A4</button>
                 <?php packing_batch_form(); ?>
             </div>
@@ -94,6 +113,16 @@ function dashboard_page(): void
                 </table>
             </div>
             <?php dashboard_label_dialog(); ?>
+            <dialog id="htl-order-confirmation" aria-labelledby="htl-order-confirmation-title" dir="rtl">
+                <form method="dialog">
+                    <h2 id="htl-order-confirmation-title"></h2>
+                    <p data-confirmation-description></p>
+                    <div class="th-lod-dashboard-tools">
+                        <button type="submit" class="button" value="cancel" autofocus>ביטול</button>
+                        <button type="submit" class="button button-primary" value="confirm">אישור</button>
+                    </div>
+                </form>
+            </dialog>
             <?php if ($result->max_num_pages > 1) : ?>
                 <nav class="tablenav-pages th-lod-dashboard-pages" aria-label="עמודי תוצאות">
                     <?php
@@ -120,8 +149,17 @@ function dashboard_url(array $args = []): string
 
 function dashboard_row(\WC_Order $order): void
 {
+    $operations = operation_settings();
+    $config = settings();
     $shipment = live_shipment($order);
     $tracking = $shipment ? saved_tracking($order) : [];
+    $claim = active_mode($config) ? get_option(shipment_lock($order->get_id(), $config['mode'])) : false;
+    $dispatchable = $operations['dispatch'] !== 'off' && active_mode($config) && ! $claim
+        && ! $order->get_meta('_th_lod_cheetah_' . $config['mode']) && eligible_order($order, $config, false);
+    $reference = open_shipment_reference($order, $config);
+    $pickup = $operations['pickup'] !== 'off' ? pickup_status_available($order) : '';
+    $outcome = $shipment && $config['mode'] === 'live' && $shipment['customer'] === $config['customer']
+        ? completion_outcome($order, $tracking) : '';
     $name = trim($order->get_formatted_shipping_full_name()) ?: trim($order->get_formatted_billing_full_name());
     $number = $order->get_order_number();
     ?>
@@ -129,23 +167,41 @@ function dashboard_row(\WC_Order $order): void
         <th scope="row" class="check-column"><input type="checkbox" class="th-lod-dashboard-order" name="orders[]" value="<?php echo esc_attr($order->get_id()); ?>" form="<?php echo esc_attr(\HTL\Shop\PACKING_FORM); ?>" aria-label="<?php echo esc_attr('בחירת הזמנה ' . $number); ?>"></th>
         <td data-label="הזמנה"><a href="<?php echo esc_url($order->get_edit_order_url()); ?>"><strong><bdi>#<?php echo esc_html($number); ?></bdi></strong></a></td>
         <td data-label="לקוח ומשלוח"><?php echo esc_html($name); ?><br><?php echo esc_html($order->get_shipping_method()); ?></td>
-        <td data-order-status data-label="סטטוס הזמנה"><?php echo esc_html(wc_get_order_status_name($order->get_status())); ?></td>
+        <td data-label="סטטוס הזמנה">
+            <span data-order-status><?php echo esc_html(wc_get_order_status_name($order->get_status())); ?></span>
+            <?php if ($pickup !== '') : ?>
+                <div><button type="button" class="button button-small" data-cheetah-action="route-pickup"><?php echo esc_html('שיוך · ' . wc_get_order_status_name($pickup)); ?></button></div>
+            <?php endif; ?>
+        </td>
         <td data-label="מעקב צ׳יטה">
-            <?php if ($shipment) : ?>
-                <bdi><?php echo esc_html($shipment['number']); ?></bdi>
+            <div data-cheetah-shipment <?php echo $shipment ? '' : 'hidden'; ?>>
+                <bdi data-cheetah-number><?php echo esc_html($shipment['number'] ?? ''); ?></bdi>
                 <div class="th-lod-dashboard-tracking">
                     <span data-cheetah-status><?php echo esc_html(($tracking['label'] ?? '') ?: 'ממתין לרענון'); ?></span>
-                    <strong data-cheetah-cancelled <?php echo empty($tracking['cancelled']) ? 'hidden' : ''; ?>>המשלוח בוטל בצ׳יטה</strong>
+                    <strong data-cheetah-outcome <?php echo shipment_outcome_for_dashboard($tracking) === '' ? 'hidden' : ''; ?>><?php echo esc_html(shipment_outcome_for_dashboard($tracking)); ?></strong>
                     <small data-cheetah-checked><?php echo empty($tracking['checked_at']) ? '' : esc_html(wp_date('d/m/Y H:i', $tracking['checked_at'])); ?></small>
                 </div>
-                <button type="button" class="button button-small" data-cheetah-action="refresh-one" aria-label="<?php echo esc_attr('רענון מעקב להזמנה ' . $number); ?>">רענון</button>
-            <?php else : ?>
-                אין מספר משלוח צ׳יטה
+                <?php if ($operations['tracking'] !== 'off' && $config['mode'] !== 'off') : ?>
+                    <button type="button" class="button button-small" data-cheetah-action="refresh-one" aria-label="<?php echo esc_attr('רענון מעקב להזמנה ' . $number); ?>">רענון</button>
+                <?php endif; ?>
+                <button type="button" class="button button-small" data-cheetah-action="complete" data-outcome="<?php echo esc_attr($outcome); ?>" <?php echo $outcome === '' ? 'hidden' : ''; ?>>אישור סגירה</button>
+            </div>
+            <span data-cheetah-empty <?php echo $shipment || $dispatchable || $reference !== '' ? 'hidden' : ''; ?>>אין מספר משלוח צ׳יטה</span>
+            <?php if ($dispatchable) : ?>
+                <button type="button" class="button button-small" data-cheetah-action="dispatch">יצירת משלוח בצ׳יטה</button>
+            <?php endif; ?>
+            <?php if ($dispatchable || $reference !== '') : ?>
+                <button type="button" class="button button-small" data-cheetah-action="verify" data-reference="<?php echo esc_attr($reference ?: shipment_reference($order)); ?>" <?php echo $reference === '' ? 'hidden' : ''; ?>>איתור משלוח</button>
             <?php endif; ?>
         </td>
         <td data-label="אריזה"><a href="<?php echo esc_url(\HTL\Shop\packing_url($order->get_id())); ?>" target="_blank" rel="noopener">תעודה</a></td>
     </tr>
     <?php
+}
+
+function shipment_outcome_for_dashboard(array $tracking): string
+{
+    return tracking_outcome_label(\ThLod\Cheetah\shipment_outcome($tracking));
 }
 
 function dashboard_label_dialog(): void
@@ -193,6 +249,18 @@ add_action('wp_ajax_' . DASHBOARD_ACTION, static function (): void {
         wp_send_json_error(['message' => 'לא ניתן לגשת להזמנה.'], 404);
     }
     $config = settings();
+    if (in_array($action, ['dispatch', 'verify', 'route-pickup', 'complete'], true)) {
+        $state = match ($action) {
+            'dispatch' => create_shipment($order->get_id(), $config),
+            'verify' => check_shipment_reference($order->get_id(), $config, posted_setting('reference')),
+            'route-pickup' => apply_pickup_status($order->get_id()),
+            'complete' => confirm_shipment_completion($order->get_id(), $config, posted_setting('outcome')),
+        };
+        if (is_wp_error($state)) {
+            wp_send_json_error(['message' => $state->get_error_message(), 'code' => $state->get_error_code()], 409);
+        }
+        wp_send_json_success($state + ['live' => $config['mode'] === 'live']);
+    }
     if ($action === 'handoff') {
         $state = mark_shipment_handed_off($order->get_id(), $config);
         if (is_wp_error($state)) {
@@ -201,7 +269,9 @@ add_action('wp_ajax_' . DASHBOARD_ACTION, static function (): void {
         wp_send_json_success($state);
     }
 
-    $allow_status_change = $config['mode'] === 'live';
+    if ($config['mode'] === 'off') {
+        wp_send_json_error(['message' => 'החיבור לצ׳יטה כבוי.'], 409);
+    }
     $config['mode'] = 'live';
     $shipment = live_shipment($order);
     if (! $shipment || ! active_mode($config) || $shipment['customer'] !== $config['customer']) {
@@ -220,13 +290,13 @@ add_action('wp_ajax_' . DASHBOARD_ACTION, static function (): void {
     }
 
     if ($action === 'status') {
-        $status = refresh_tracking($order, $config, $allow_status_change);
+        $status = refresh_tracking($order, $config);
         if (is_wp_error($status)) {
             wp_send_json_error(['message' => $status->get_error_message()], 502);
         }
         wp_send_json_success(['label' => $status['label'] ?: 'צ׳יטה לא מסרה תיאור סטטוס',
             'checked' => wp_date('d/m/Y H:i', $status['checked_at']), 'order_status' => $status['order_status'],
-            'cancelled' => $status['cancelled']]);
+            'outcome_label' => shipment_outcome_for_dashboard($status), 'available_outcome' => $status['available_outcome']]);
     }
 
     wp_send_json_error(['message' => 'פעולה לא מוכרת.'], 400);

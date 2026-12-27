@@ -108,7 +108,7 @@ final class HTL_Checkout_Address_Rules {
 		$methods  = self::shipping_methods();
 		$billing  = (array) get_option( 'wc_fields_billing', array() );
 		?>
-		<div class="wrap">
+		<div class="wrap" id="htl-address-rules">
 			<h2>כללי כתובת לחיוב</h2>
 			<?php settings_errors(); ?>
 			<form action="<?php echo esc_url( admin_url( 'options.php' ) ); ?>" method="post">

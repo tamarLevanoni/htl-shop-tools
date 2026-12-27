@@ -2,9 +2,11 @@
 
 namespace ThLod\Cheetah;
 
+use function HTL\Shop\{automatic_operation, has_confirmed_payment, operation_settings};
+
 defined('ABSPATH') || exit;
 
-function split_free_shipping(array $packages, array $routes): array
+function split_free_shipping(array $packages, array $routes, bool $offer_pickup = true): array
 {
     foreach ($packages as &$package) {
         if (empty($package['rates'])) {
@@ -23,6 +25,10 @@ function split_free_shipping(array $packages, array $routes): array
             $home->add_meta_data(FREE_DESTINATION_META, 'home');
             $rates[$rate_id] = $home;
 
+            if (! $offer_pickup) {
+                continue;
+            }
+
             $pickup = clone $rate;
             $pickup->set_id($rate_id . FREE_PICKUP_SUFFIX);
             $pickup->set_label('משלוח חינם לנקודת איסוף של צ׳יטה');
@@ -36,8 +42,19 @@ function split_free_shipping(array $packages, array $routes): array
 }
 
 add_filter('woocommerce_shipping_packages', static function (array $packages): array {
-    // WooCommerce reads some rates from session cache before calling this filter.
-    return checkout_enabled() ? split_free_shipping($packages, shipping_routes(settings())) : $packages;
+    $config = settings();
+    $offer_pickup = checkout_enabled($config);
+    // Filter after WooCommerce restores cached rates so the picker and rates agree on every request.
+    if (! $offer_pickup) {
+        $unavailable = array_fill_keys(pickup_rates($config), true);
+        foreach ($packages as &$package) {
+            if (is_array($package)) {
+                $package['rates'] = array_diff_key($package['rates'] ?? [], $unavailable);
+            }
+        }
+        unset($package);
+    }
+    return split_free_shipping($packages, shipping_routes($config), $offer_pickup);
 }, 20);
 
 function shipment_route(\WC_Order $order, array $config): string
@@ -61,21 +78,19 @@ function shipment_route(\WC_Order $order, array $config): string
     return $route === 'choice' ? '' : $route;
 }
 
-function eligible_order(\WC_Order $order, array $config): bool
+function eligible_order(\WC_Order $order, array $config, bool $automatic = true): bool
 {
     // Existing carrier records must never trigger a second shipment.
     if ($order->has_status(blocked_order_statuses())
         || ($config['trigger_statuses'] && ! $order->has_status($config['trigger_statuses']))
         || shipment_route($order, $config) === ''
         || $order->get_meta('_shipos_response')
-        || $order->get_meta('cardcom_charge_captured') === 'no'
-        || $order->get_meta('_set_Capture_Charge') === '1'
         || (float) $order->get_total_refunded() > 0) {
         return false;
     }
 
     $created = $order->get_date_created();
-    if (! $created || $created->getTimestamp() < $config['start']) {
+    if (! $created || ($automatic && $created->getTimestamp() < $config['start'])) {
         return false;
     }
     $is_test_order = $order->get_meta('_th_lod_cheetah_test_order') === 'yes';
@@ -83,13 +98,13 @@ function eligible_order(\WC_Order $order, array $config): bool
         return false;
     }
 
-    return $order->get_date_paid() && ((float) $order->get_total() === 0.0 || $order->get_payment_method() === 'cardcom');
+    return has_confirmed_payment($order) && ((float) $order->get_total() === 0.0 || $order->get_payment_method() === 'cardcom');
 }
 
 function queue_shipment(int $order_id): void
 {
     $config = settings();
-    if (! active_mode($config) || ! function_exists('as_enqueue_async_action')) {
+    if (! automatic_operation('dispatch') || ! active_mode($config) || ! function_exists('as_enqueue_async_action')) {
         return;
     }
     $order = wc_get_order($order_id);
@@ -131,20 +146,35 @@ function local_pickup_status(\WC_Order $order): string
 
 // Use a separate job so the processing transition can finish its email and payment hooks.
 add_action('woocommerce_order_status_changed', static function (int $id, string $from, string $to, \WC_Order $order): void {
-    if ($to === 'processing' && local_pickup_status($order) !== '' && function_exists('as_enqueue_async_action')) {
+    if (automatic_operation('pickup') && $to === 'processing' && local_pickup_status($order) !== '' && function_exists('as_enqueue_async_action')) {
         as_enqueue_async_action(LOCAL_PICKUP_JOB, [$id], GROUP, true);
     }
 }, 30, 4);
 
-add_action(LOCAL_PICKUP_JOB, static function (int $id): void {
-    $order = wc_get_order($id);
-    if (! $order instanceof \WC_Order || ! $order->has_status('processing') || ! $order->get_date_paid()
-        || $order->get_meta('cardcom_charge_captured') === 'no' || $order->get_meta('_set_Capture_Charge') === '1') {
-        return;
+function pickup_status_available(\WC_Order $order): string
+{
+    if (! $order->has_status('processing') || ! has_confirmed_payment($order)) {
+        return '';
     }
     $target = local_pickup_status($order);
-    if ($target !== '' && isset(wc_get_order_statuses()['wc-' . $target])) {
-        $order->update_status($target);
+    return isset(wc_get_order_statuses()['wc-' . $target]) ? $target : '';
+}
+
+function apply_pickup_status(int $id, bool $automatic = false): array|\WP_Error
+{
+    return with_shipment_order($id, static function (\WC_Order $order) use ($automatic) {
+        $allowed = $automatic ? automatic_operation('pickup') : operation_settings()['pickup'] !== 'off';
+        $target = $allowed ? pickup_status_available($order) : '';
+        if ($target === '' || ! $order->update_status($target, '', ! $automatic)) {
+            return new \WP_Error('pickup_status', 'השיוך למוקד כבוי או שההזמנה אינה מתאימה לשיוך.');
+        }
+        return ['order_status' => wc_get_order_status_name($target)];
+    });
+}
+
+add_action(LOCAL_PICKUP_JOB, static function (int $id): void {
+    if (automatic_operation('pickup')) {
+        apply_pickup_status($id, true);
     }
 });
 
@@ -165,7 +195,7 @@ function shipment_note(\WC_Order $order, string $mode, string $message): void
     $order->add_order_note($prefix . $message, 0);
 }
 
-function save_shipment(\WC_Order $order, array $config, string $number, string $reference): void
+function save_shipment(\WC_Order $order, array $config, string $number, string $reference, bool $linked = false): void
 {
     $mode = $config['mode'];
     [$customer] = account($config);
@@ -176,7 +206,8 @@ function save_shipment(\WC_Order $order, array $config, string $number, string $
         'recorded_at' => time(),
     ]);
     $order->save_meta_data();
-    shipment_note($order, $mode, 'נוצר משלוח ' . $number . '. אסמכתא ' . $reference . '.');
+    $action = $linked ? 'שויך משלוח קיים ' : 'נוצר משלוח ';
+    shipment_note($order, $mode, $action . $number . '. אסמכתא ' . $reference . '.');
     delete_option(shipment_lock($order->get_id(), $mode));
     if ($mode === 'live') {
         schedule_tracking($order->get_id(), $number, $config);
@@ -186,14 +217,26 @@ function save_shipment(\WC_Order $order, array $config, string $number, string $
 function run_shipment(int $order_id, string $mode, int $started): void
 {
     $config = settings();
-    if (! active_mode($config) || $mode !== $config['mode'] || $started !== $config['start']) {
+    if (! automatic_operation('dispatch') || $mode !== $config['mode'] || $started !== $config['start']) {
         return;
     }
+    create_shipment($order_id, $config, true);
+}
 
-    $order = wc_get_order($order_id);
-    if (! $order instanceof \WC_Order || ! eligible_order($order, $config)
-        || $order->get_meta('_th_lod_cheetah_' . $mode)) {
-        return;
+function create_shipment(int $order_id, array $config, bool $automatic = false): array|\WP_Error
+{
+    if (! active_mode($config) || operation_settings()['dispatch'] === 'off') {
+        return new \WP_Error('dispatch_disabled', 'יצירת משלוחים בצ׳יטה כבויה.');
+    }
+    return with_shipment_order($order_id, static fn (\WC_Order $order) => dispatch_shipment($order, $config, $automatic));
+}
+
+function dispatch_shipment(\WC_Order $order, array $config, bool $automatic): array|\WP_Error
+{
+    $mode = $config['mode'];
+    $order_id = $order->get_id();
+    if (! eligible_order($order, $config, $automatic) || $order->get_meta('_th_lod_cheetah_' . $mode)) {
+        return new \WP_Error('dispatch_order', 'ההזמנה אינה מתאימה לשידור או שכבר נוצר עבורה משלוח.');
     }
 
     $reference = shipment_reference($order);
@@ -205,22 +248,16 @@ function run_shipment(int $order_id, string $mode, int $started): void
             $order->save_meta_data();
             shipment_note($order, $mode, $arguments->get_error_message());
         }
-        return;
+        return $arguments;
     }
 
     $lock = shipment_lock($order_id, $mode);
-    if (! add_option($lock, '1', '', false)) {
-        return;
+    [$customer, $token] = account($config);
+    $claim = ['reference' => $reference, 'customer' => $customer];
+    if (! add_option($lock, $claim, '', false)) {
+        return new \WP_Error('dispatch_pending', 'כבר נעשה ניסיון שידור להזמנה. בדקו לפי אסמכתא לפני שידור נוסף.');
     }
 
-    // Reload after taking the claim in case another worker just saved the tracking number.
-    $order->read_meta_data(true);
-    if ($order->get_meta('_th_lod_cheetah_' . $mode)) {
-        delete_option($lock);
-        return;
-    }
-
-    [, $token] = account($config);
     $xml = response_xml(api_request('ship_create_anonymous', $arguments, $mode, $token));
     if ($xml !== false) {
         $answer = $xml->mydata->answer;
@@ -228,7 +265,7 @@ function run_shipment(int $order_id, string $mode, int $started): void
         $code = (string) $answer->ship_create_error_code;
         if (valid_shipment_number($number) && trim($code) === '' && (string) $xml->mydata->shgiya_yn === 'n') {
             save_shipment($order, $config, $number, $reference);
-            return;
+            return ['number' => $number, 'order_status' => wc_get_order_status_name($order->get_status())];
         }
 
         if ($number === '0' && preg_match('/^[0-9]+$/D', $code) && ! in_array($code, ['500', '600'], true)) {
@@ -240,46 +277,48 @@ function run_shipment(int $order_id, string $mode, int $started): void
                 '1600', '1700' => 'הסכם התעריפים וקודי המשלוח',
                 default => 'פרטי המשלוח מול צ׳יטה',
             };
-            shipment_note($order, $mode, 'המשלוח נדחה (קוד ' . $code . '). בדקו את ' . $reason . '.');
+            $message = 'המשלוח נדחה (קוד ' . $code . '). בדקו את ' . $reason . '.';
+            shipment_note($order, $mode, $message);
             delete_option($lock);
-            return;
+            return new \WP_Error('dispatch_rejected', $message);
         }
     }
 
     // A timeout or duplicate response can mean the carrier created a shipment. Look up the reference only.
-    shipment_note($order, $mode, 'תוצאת השידור אינה ודאית. תתבצע בדיקה לפי אסמכתא ' . $reference . '.');
-    as_schedule_single_action(time() + 60, JOB . '_recover', [$order_id, $mode, $started, 1, $reference], GROUP);
+    $message = 'תוצאת השידור אינה ודאית. בדקו לפי אסמכתא ' . $reference . ' לפני שידור נוסף.';
+    shipment_note($order, $mode, $message);
+    return new \WP_Error('dispatch_uncertain', $message);
 }
 
 add_action(JOB, __NAMESPACE__ . '\run_shipment', 10, 3);
 
-function recover_shipment(int $order_id, string $mode, int $started, int $attempt, string $reference = ''): void
+function open_shipment_reference(\WC_Order $order, array $config): string
 {
-    $config = settings();
-    if (! active_mode($config) || $mode !== $config['mode'] || $started !== $config['start']) {
-        return;
+    $mode = $config['mode'];
+    if (! active_mode($config) || $order->get_meta('_th_lod_cheetah_' . $mode)) {
+        return '';
     }
-    $order = wc_get_order($order_id);
-    if (! $order instanceof \WC_Order || $order->get_meta('_th_lod_cheetah_' . $mode)
-        || ! get_option(shipment_lock($order_id, $mode))) {
-        return;
+    $claim = get_option(shipment_lock($order->get_id(), $mode));
+    [$customer] = account($config);
+    if ($claim === '1') {
+        return shipment_reference($order);
     }
-
-    if ($reference === '') {
-        shipment_note($order, $mode, 'לא נשמרה אסמכתא לבדיקה. בדקו בפורטל צ׳יטה לפני כל שידור נוסף.');
-        return;
-    }
-    $number = find_shipment($reference, $config);
-    if ($number !== '') {
-        save_shipment($order, $config, $number, $reference);
-        return;
-    }
-    if ($attempt === 1) {
-        as_schedule_single_action(time() + 300, JOB . '_recover', [$order_id, $mode, $started, 2, $reference], GROUP);
-        return;
-    }
-
-    shipment_note($order, $mode, 'לא ניתן לאמת את השידור לפי אסמכתא ' . $reference . '. בדקו בפורטל צ׳יטה לפני כל שידור נוסף.');
+    $reference = is_array($claim) && ($claim['customer'] ?? '') === $customer ? ($claim['reference'] ?? '') : '';
+    return is_string($reference) && preg_match('/^[0-9]{1,30}$/D', $reference) ? $reference : '';
 }
 
-add_action(JOB . '_recover', __NAMESPACE__ . '\recover_shipment', 10, 5);
+function check_shipment_reference(int $id, array $config, string $expected = ''): array|\WP_Error
+{
+    return with_shipment_order($id, static function (\WC_Order $order) use ($config, $expected) {
+        $reference = open_shipment_reference($order, $config);
+        if ($reference === '' || ($expected !== '' && $reference !== $expected)) {
+            return new \WP_Error('dispatch_reference', 'אין שידור פתוח עם אסמכתא שניתנת לבדיקה.');
+        }
+        $number = find_shipment($reference, $config);
+        if ($number === '') {
+            return new \WP_Error('dispatch_not_found', 'לא נמצא משלוח לפי אסמכתא ' . $reference . '. בדקו בפורטל צ׳יטה. אם אין שם משלוח, צרו אחד עם אותה אסמכתא ובחרו שוב ״איתור משלוח״.');
+        }
+        save_shipment($order, $config, $number, $reference, true);
+        return ['number' => $number];
+    });
+}

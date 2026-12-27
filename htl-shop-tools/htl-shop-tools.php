@@ -2,7 +2,7 @@
 /**
  * Plugin Name: כלי חנות – חיים של תורה
  * Description: ניהול משלוחים, הזמנות, תעודות אריזה, סדרות ומבצעים לחנות חיים של תורה.
- * Version: 2.0.10
+ * Version: 2.1.5
  * Requires at least: 6.5
  * Requires PHP: 8.1
  * Requires Plugins: woocommerce
@@ -14,13 +14,13 @@
 defined( 'ABSPATH' ) || exit;
 
 define( 'HTL_SHOP_TOOLS_FILE', __FILE__ );
-define( 'HTL_SHOP_TOOLS_VERSION', '2.0.10' );
+define( 'HTL_SHOP_TOOLS_VERSION', '2.1.5' );
 
+require_once __DIR__ . '/operations.php';
 require_once __DIR__ . '/updates.php';
 require_once __DIR__ . '/modules/shipping-email.php';
 require_once __DIR__ . '/class-htl-shop-tools-settings.php';
 require_once __DIR__ . '/class-htl-shop-tools-series.php';
-require_once __DIR__ . '/gift-shipping.php';
 require_once __DIR__ . '/class-htl-shop-tools-promotions.php';
 require_once __DIR__ . '/class-htl-shop-tools-gift-coupon.php';
 require_once __DIR__ . '/gift-orders.php';
@@ -45,6 +45,7 @@ add_action(
 
 		HTL_Shop_Tools_Settings::initialize();
 		require_once __DIR__ . '/modules/cheetah/bootstrap.php';
+		require_once __DIR__ . '/modules/category-shipping.php';
 		require_once __DIR__ . '/modules/address/rules.php';
 		HTL_Checkout_Address_Rules::initialize();
 		HTL_Shop_Tools_Promotions::initialize();
@@ -53,10 +54,6 @@ add_action(
 
 		if ( $settings['bundle_links'] ) {
 			( new HTL_Shop_Tools_Series( $settings ) )->initialize();
-		}
-
-		if ( $settings['community_shipping'] ) {
-			add_filter( 'woocommerce_package_rates', 'HTL\\Shop\\filter_gift_shipping', 10, 2 );
 		}
 	}
 );

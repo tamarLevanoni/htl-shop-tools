@@ -37,6 +37,7 @@ function settings(): array
         'trigger_statuses' => [],
         'tracking_hours' => 6,
         'customer_tracking' => false,
+        'customer_pickup_point' => true,
     ];
 }
 

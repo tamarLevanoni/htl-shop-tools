@@ -2,6 +2,8 @@
 
 namespace ThLod\Cheetah;
 
+use function HTL\Shop\{automatic_operation, has_confirmed_payment, operation_settings};
+
 defined('ABSPATH') || exit;
 
 const HANDOFF_STATUS = 'send';
@@ -21,9 +23,7 @@ function shipment_outcome(array $tracking): string
 
 function can_update_shipment_status(\WC_Order $order): bool
 {
-    return $order->has_status(OPEN_SHIPMENT_STATUSES) && $order->get_date_paid()
-        && $order->get_meta('cardcom_charge_captured') !== 'no'
-        && $order->get_meta('_set_Capture_Charge') !== '1'
+    return $order->has_status(OPEN_SHIPMENT_STATUSES) && has_confirmed_payment($order)
         && (float) $order->get_total_refunded() === 0.0;
 }
 
@@ -128,8 +128,54 @@ function read_shipment_status(string $number, array $config): array|\WP_Error
     ];
 }
 
-function refresh_tracking(\WC_Order $order, array $config, bool $allow_status_change): array|\WP_Error
+function tracking_outcome_label(string $outcome): string
 {
+    return ['delivered' => 'נמסר', 'returned' => 'חזר לשולח', 'cancelled' => 'בוטל בצ׳יטה'][$outcome] ?? '';
+}
+
+function complete_shipment_order(\WC_Order $order, string $outcome, bool $automatic): bool
+{
+    if ($outcome !== 'delivered') {
+        $order->update_meta_data(UNDELIVERED_COMPLETION_META, 'yes');
+    } else {
+        $order->delete_meta_data(UNDELIVERED_COMPLETION_META);
+    }
+    $order->save_meta_data();
+    if ($order->update_status('completed', 'סגירת הזמנה לפי מעקב צ׳יטה · ' . tracking_outcome_label($outcome) . '.', ! $automatic)) {
+        return true;
+    }
+    $order->delete_meta_data(UNDELIVERED_COMPLETION_META);
+    $order->save_meta_data();
+    return false;
+}
+
+function completion_outcome(\WC_Order $order, array $tracking): string
+{
+    $outcome = shipment_outcome($tracking);
+    return $outcome !== '' && operation_settings()['status_update'] !== 'off' && can_update_shipment_status($order) ? $outcome : '';
+}
+
+function confirm_shipment_completion(int $id, array $config, string $expected_outcome): array|\WP_Error
+{
+    return with_shipment_order($id, static function (\WC_Order $order) use ($config, $expected_outcome) {
+        $shipment = live_shipment($order);
+        $outcome = completion_outcome($order, saved_tracking($order));
+        if (! $shipment || $config['mode'] !== 'live' || $shipment['customer'] !== $config['customer']
+            || $outcome === '' || $outcome !== $expected_outcome) {
+            return new \WP_Error('tracking_outcome', 'הסגירה כבויה או שנתוני המעקב השתנו. בדקו את ההזמנה לפני הסגירה.');
+        }
+        if (! complete_shipment_order($order, $outcome, false)) {
+            return new \WP_Error('tracking_failed', 'WooCommerce לא עדכנה את סטטוס ההזמנה.');
+        }
+        return ['order_status' => wc_get_order_status_name($order->get_status())];
+    });
+}
+
+function refresh_tracking(\WC_Order $order, array $config, bool $automatic = false): array|\WP_Error
+{
+    if (operation_settings()['tracking'] === 'off' || ($automatic && ! automatic_operation('tracking'))) {
+        return new \WP_Error('tracking_disabled', 'רענון מעקב צ׳יטה כבוי.');
+    }
     $mode = $config['mode'];
     $shipment = $mode === 'live' ? live_shipment($order) : $order->get_meta('_th_lod_cheetah_test');
     [$customer] = account($config);
@@ -148,33 +194,32 @@ function refresh_tracking(\WC_Order $order, array $config, bool $allow_status_ch
         return $result;
     }
 
-    return with_shipment_order($order->get_id(), static function (\WC_Order $fresh) use ($shipment, $result, $allow_status_change) {
+    $updated = with_shipment_order($order->get_id(), static function (\WC_Order $fresh) use ($shipment, $result, $automatic) {
         if (live_shipment($fresh) !== $shipment) {
             return new \WP_Error('missing_shipment', 'משלוח צ׳יטה בהזמנה השתנה. רעננו שוב.');
         }
         $fresh->update_meta_data('_th_lod_cheetah_tracking_live', $result);
-        $outcome = shipment_outcome($result);
-        $complete = $allow_status_change && $outcome !== '' && can_update_shipment_status($fresh);
-        if ($complete) {
-            if ($outcome === 'delivered') {
-                $fresh->delete_meta_data(UNDELIVERED_COMPLETION_META);
-            } else {
-                $fresh->update_meta_data(UNDELIVERED_COMPLETION_META, 'yes');
-            }
-        }
         $fresh->save_meta_data();
-        if ($complete && ! $fresh->update_status('completed', 'הטיפול במשלוח הסתיים בצ׳יטה. התוצאה מופיעה בנתוני המעקב.')) {
-            $fresh->delete_meta_data(UNDELIVERED_COMPLETION_META);
-            $fresh->save_meta_data();
+        $outcome = completion_outcome($fresh, $result);
+        if ($automatic && $outcome !== '' && automatic_operation('tracking') && automatic_operation('status_update')
+            && ! complete_shipment_order($fresh, $outcome, true)) {
             return new \WP_Error('tracking_failed', 'סטטוס צ׳יטה נשמר, אך WooCommerce לא עדכן את ההזמנה.');
         }
         $result['order_status'] = wc_get_order_status_name($fresh->get_status());
+        $result['available_outcome'] = completion_outcome($fresh, $result);
         return $result;
     });
+    if (! $automatic && ! is_wp_error($updated) && shipment_outcome($updated) === '') {
+        schedule_tracking($order->get_id(), $shipment['number'], $config);
+    }
+    return $updated;
 }
 
 function mark_shipment_handed_off(int $id, array $config): array|\WP_Error
 {
+    if (! operation_settings()['handoff']) {
+        return new \WP_Error('handoff_disabled', 'סימון העברה למשלוח כבוי בכלי חנות.');
+    }
     if (! isset(wc_get_order_statuses()['wc-' . HANDOFF_STATUS])) {
         return new \WP_Error('handoff_status', 'סטטוס ״הועבר למשלוח״ אינו מוגדר ב־WooCommerce.');
     }
@@ -205,8 +250,8 @@ function mark_shipment_handed_off(int $id, array $config): array|\WP_Error
 
 function schedule_tracking(int $order_id, string $number, array $config): void
 {
-    $hours = $config['tracking_hours'];
-    if ($config['mode'] === 'live' && active_mode($config) && $hours > 0 && function_exists('as_schedule_single_action')) {
+    $hours = $config['tracking_hours'] ?: 6;
+    if (automatic_operation('tracking') && $config['mode'] === 'live' && settings()['mode'] === 'live' && active_mode($config) && function_exists('as_schedule_single_action')) {
         // Align repeated requests to a shared slot so handoff and dispatch queue the same next check.
         $interval = $hours * HOUR_IN_SECONDS;
         $next = (intdiv(time(), $interval) + 1) * $interval;
@@ -214,9 +259,16 @@ function schedule_tracking(int $order_id, string $number, array $config): void
     }
 }
 
+function shipment_in_tracking_window(\WC_Order $order, array $shipment): bool
+{
+    $handoff = (array) $order->get_meta(HANDOFF_META);
+    $handed_at = ($handoff['number'] ?? '') === $shipment['number'] ? (int) ($handoff['recorded_at'] ?? 0) : 0;
+    return max($handed_at, $shipment['recorded_at']) >= time() - 30 * DAY_IN_SECONDS;
+}
+
 add_action(TRACK_JOB, static function (int $order_id, string $number): void {
     $config = settings();
-    if ($config['mode'] !== 'live' || ! active_mode($config) || $config['tracking_hours'] === 0) {
+    if (! automatic_operation('tracking') || $config['mode'] !== 'live' || ! active_mode($config)) {
         return;
     }
 
@@ -225,10 +277,7 @@ add_action(TRACK_JOB, static function (int $order_id, string $number): void {
         return;
     }
     $shipment = live_shipment($order);
-    $handoff = (array) $order->get_meta(HANDOFF_META);
-    $handed_at = ($handoff['number'] ?? '') === $number ? (int) ($handoff['recorded_at'] ?? 0) : 0;
-    if (($shipment['number'] ?? '') !== $number
-        || max($handed_at, $shipment['recorded_at']) < time() - 30 * DAY_IN_SECONDS) {
+    if (($shipment['number'] ?? '') !== $number || ! shipment_in_tracking_window($order, $shipment)) {
         return;
     }
 

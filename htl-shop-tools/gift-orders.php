@@ -14,6 +14,8 @@ const GIFT_ORG = '_htl_shop_gift_organisation';
 
 function gift_defaults(): array {
 	return [
+		'enabled'  => true,
+		'redirect' => true,
 		'products' => [ 5806 ],
 		'targets'  => [
 			'community' => 'בית הכנסת של היישוב או הקהילה',
@@ -41,7 +43,8 @@ function gift_config(): array {
 }
 
 function gift_product( int $id ): bool {
-	return in_array( $id, gift_config()['products'], true );
+	$config = gift_config();
+	return $config['enabled'] && in_array( $id, $config['products'], true );
 }
 
 function gift_payload( array $raw, array $config ): array|\WP_Error {
@@ -145,7 +148,7 @@ add_filter( 'woocommerce_product_supports', static function ( bool $supported, s
 }, 10, 3 );
 
 add_filter( 'woocommerce_add_to_cart_redirect', static function ( $url, $product = null ) {
-	if ( $product instanceof \WC_Product && gift_product( $product->get_parent_id() ?: $product->get_id() ) ) {
+	if ( gift_config()['redirect'] && $product instanceof \WC_Product && gift_product( $product->get_parent_id() ?: $product->get_id() ) ) {
 		return wc_get_checkout_url();
 	}
 	return $url;

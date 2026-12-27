@@ -8,10 +8,12 @@
     }
 
     const chooser = document.getElementById('th-lod-label-sheet');
+    const confirmation = document.getElementById('htl-order-confirmation');
     const selectAll = document.getElementById('th-lod-select-orders');
     const checkboxes = [...dashboard.querySelectorAll('.th-lod-dashboard-order')];
     let busy = false;
     let lastLabelUrl;
+    let labelScripts;
 
     selectAll.addEventListener('change', () => {
         for (const checkbox of checkboxes) {
@@ -73,7 +75,9 @@
         }
         const result = await response.json().catch(() => null);
         if (!response.ok || !result?.success) {
-            throw new Error(result?.data?.message || 'השרת לא השלים את הבקשה.');
+            const error = new Error(result?.data?.message || 'השרת לא השלים את הבקשה.');
+            error.code = result?.data?.code;
+            throw error;
         }
         return result.data;
     }
@@ -103,12 +107,76 @@
         const result = await processRows(rows, async (item) => {
             const state = await request('status', [['id', item.id]]);
             item.row.querySelector('[data-cheetah-status]').textContent = state.label;
-            item.row.querySelector('[data-cheetah-cancelled]').hidden = !state.cancelled;
+            const outcome = item.row.querySelector('[data-cheetah-outcome]');
+            outcome.textContent = state.outcome_label;
+            outcome.hidden = !state.outcome_label;
+            const complete = item.row.querySelector('[data-cheetah-action="complete"]');
+            complete.dataset.outcome = state.available_outcome;
+            complete.hidden = !state.available_outcome;
             item.row.querySelector('[data-cheetah-checked]').textContent = state.checked;
             item.row.querySelector('[data-order-status]').textContent = state.order_status;
             return true;
         });
         report('רועננו ' + result.finished.length + ' מתוך ' + rows.length + ' הזמנות.', result.failures);
+    }
+
+    function confirmAction(title, description) {
+        confirmation.querySelector('h2').textContent = title;
+        confirmation.querySelector('[data-confirmation-description]').textContent = description;
+        confirmation.returnValue = '';
+        return new Promise((resolve) => {
+            confirmation.addEventListener('close', () => resolve(confirmation.returnValue === 'confirm'), { once: true });
+            confirmation.showModal();
+        });
+    }
+
+    async function updateOrder(action, item, button) {
+        const { outcome } = button.dataset;
+        if (action === 'dispatch' && ! await confirmAction('יצירת משלוח להזמנה ' + item.number,
+            'פרטי המשלוח יישלחו לצ׳יטה לצורך יצירת משלוח בחשבון המחובר.')) {
+            return;
+        }
+        if (action === 'verify' && ! await confirmAction('איתור משלוח להזמנה ' + item.number,
+            'כלי חנות יחפש בצ׳יטה לפי אסמכתא ' + button.dataset.reference + '. אם בדקתם בפורטל ואין שם משלוח, אפשר ליצור אותו בפורטל עם אותה אסמכתא ואז לאתר אותו כאן.')) {
+            return;
+        }
+        if (action === 'complete') {
+            const label = item.row.querySelector('[data-cheetah-outcome]').textContent;
+            const effect = outcome === 'delivered' ? ' ייתכן שמייל השלמה יישלח ללקוח.' : ' מייל ההשלמה ייחסם.';
+            if (! await confirmAction('סגירת הזמנה ' + item.number,
+                'התוצאה מצ׳יטה היא ״' + label + '״. ההזמנה תעבור לסטטוס ״הושלם״.' + effect)) {
+                return;
+            }
+        }
+        const params = [['id', item.id]];
+        if (outcome) {
+            params.push(['outcome', outcome]);
+        }
+        if (action === 'verify') {
+            params.push(['reference', button.dataset.reference]);
+        }
+        let state;
+        try {
+            state = await request(action, params);
+        } catch (error) {
+            if (action === 'dispatch' && ['dispatch_uncertain', 'dispatch_pending'].includes(error.code)) {
+                button.hidden = true;
+                item.row.querySelector('[data-cheetah-action="verify"]').hidden = false;
+            }
+            throw error;
+        }
+        button.hidden = true;
+        if (state.order_status) {
+            item.row.querySelector('[data-order-status]').textContent = state.order_status;
+        }
+        if (state.number) {
+            const shipment = item.row.querySelector('[data-cheetah-shipment]');
+            item.row.querySelector('[data-cheetah-number]').textContent = state.number;
+            shipment.hidden = !state.live;
+            report((state.live ? 'נשמר משלוח צ׳יטה ' : 'נשמר משלוח בדיקה ') + state.number + ' להזמנה ' + item.number + '.');
+        } else {
+            report('הזמנה ' + item.number + ' עודכנה לסטטוס ״' + state.order_status + '״.');
+        }
     }
 
     async function markHandoff(rows) {
@@ -136,7 +204,28 @@
         return popup;
     }
 
+    function loadLabelScript(url) {
+        return new Promise((resolve, reject) => {
+            const script = document.createElement('script');
+            script.src = url;
+            script.onload = resolve;
+            script.onerror = () => {
+                script.remove();
+                reject(new Error('כלי ההדפסה לא נטענו. אפשר לנסות להדפיס שוב.'));
+            };
+            document.head.append(script);
+        });
+    }
+
     async function fetchLabels(rows, options) {
+        labelScripts ??= Promise.resolve()
+            .then(() => window.PDFLib || loadLabelScript(config.pdfLibrary))
+            .then(() => window.thLodCheetahLabelSheet || loadLabelScript(config.labelSheet))
+            .catch((error) => {
+                labelScripts = undefined;
+                throw error;
+            });
+        await labelScripts;
         const result = await processRows(rows, async (row) => ({ ...row, bytes: await request('label', [['id', row.id]]) }));
         const sheet = await window.thLodCheetahLabelSheet.makeLabelSheet(result.finished, options, window.PDFLib);
         return { pdf: sheet.pdf, failures: result.failures.concat(sheet.errors) };
@@ -200,7 +289,8 @@
             return;
         }
         const action = button.dataset.cheetahAction;
-        const rows = action === 'refresh-one' ? [rowData(button.closest('tr'))]
+        const row = button.closest('tr');
+        const rows = row ? [rowData(row)]
             : checkboxes.filter((checkbox) => checkbox.checked).map((checkbox) => rowData(checkbox.closest('tr')));
         if (!rows.length) {
             report('יש לבחור הזמנה אחת לפחות.');
@@ -213,6 +303,8 @@
                 await refresh(rows);
             } else if (action === 'handoff') {
                 await markHandoff(rows);
+            } else if (row) {
+                await updateOrder(action, rows[0], button);
             } else {
                 const options = await chooseSheet();
                 if (options) {

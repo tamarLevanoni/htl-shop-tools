@@ -161,6 +161,9 @@ function render_gift_editor( array $config ): void {
 	<form method="post" action="<?php echo esc_url( admin_url( 'admin-post.php' ) ); ?>" class="htl-panel" data-htl-gift-editor>
 		<input type="hidden" name="action" value="htl_save_gift_fields">
 		<?php wp_nonce_field( 'htl_save_gift_fields' ); ?>
+		<p><label><input type="checkbox" name="enabled" value="1" <?php checked( $config['enabled'] ); ?>> להציג ולאסוף פרטי סדרת מתנה</label><br>
+			<small>אפשר לכבות את הטופס תוך שמירה על ההגדרות והפרטים שכבר נאספו.</small></p>
+		<p><label><input type="checkbox" name="redirect" value="1" <?php checked( $config['redirect'] ); ?>> לעבור לקופה אחרי הוספת סדרת מתנה לסל</label></p>
 		<label>מוצרים עם פרטי מתנה
 			<select class="wc-product-search" multiple name="products[]" data-action="woocommerce_json_search_products" data-placeholder="חיפוש מוצר" style="width: min(100%, 34em)">
 			<?php foreach ( $config['products'] as $id ) :
@@ -213,11 +216,10 @@ add_action( 'admin_post_htl_save_gift_fields', static function (): void {
 	}
 	$products = array_values( array_unique( array_filter( array_map( 'absint', array_filter( (array) ( $input['products'] ?? [] ), 'is_scalar' ) ), 'wc_get_product' ) ) );
 	$previous = gift_config();
-	if ( $previous['products'] !== $products ) {
-		\HTL_Shop_Tools_Settings::refresh_shipping_cache();
-	}
+	$enabled = ( $input['enabled'] ?? '' ) === '1';
+	$redirect = ( $input['redirect'] ?? '' ) === '1';
 	update_option( 'htl_shop_gift_target_history', $targets + $previous['targets'] + (array) get_option( 'htl_shop_gift_target_history', [] ), false );
-	update_option( GIFT_OPTION, compact( 'targets', 'fields', 'products' ), false );
+	update_option( GIFT_OPTION, compact( 'enabled', 'redirect', 'targets', 'fields', 'products' ), false );
 	wp_safe_redirect( page_url( 'gifts', [ 'view' => 'fields', 'saved' => 1 ] ) );
 	exit;
 } );

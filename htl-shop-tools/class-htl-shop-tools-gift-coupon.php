@@ -12,11 +12,11 @@ final class HTL_Shop_Tools_Gift_Coupon {
 		add_filter( 'woocommerce_get_shop_coupon_data', array( self::class, 'coupon_data' ), 10, 2 );
 		add_filter( 'woocommerce_coupon_is_valid', array( self::class, 'validate_coupon' ), 100, 2 );
 		add_action( 'woocommerce_before_calculate_totals', array( self::class, 'remove_invalid_coupons' ), 5 );
-		add_filter( 'woocommerce_package_rates', array( self::class, 'prefer_free_shipping' ), 100, 2 );
 	}
 
 	private static function get_settings(): array {
-		return wp_parse_args( get_option( self::OPTION, array() ), array( 'owner_id' => 0, 'code' => '' ) );
+		$defaults = array( 'owner_id' => 0, 'code' => '', 'enabled' => true );
+		return array_intersect_key( (array) get_option( self::OPTION, array() ), $defaults ) + $defaults;
 	}
 
 	private static function is_plugin_code( $code ): bool {
@@ -31,18 +31,9 @@ final class HTL_Shop_Tools_Gift_Coupon {
 		$settings = self::get_settings();
 		$user_id = get_current_user_id();
 
-		return $user_id > 0
+		return $settings['enabled'] && $user_id > 0
 			&& $user_id === (int) $settings['owner_id']
 			&& hash_equals( $settings['code'], strtolower( trim( $code ) ) );
-	}
-
-	public static function applies_to( array $codes ): bool {
-		foreach ( $codes as $code ) {
-			if ( self::can_use( $code ) ) {
-				return true;
-			}
-		}
-		return false;
 	}
 
 	public static function coupon_data( $data, $code ) {
@@ -80,20 +71,6 @@ final class HTL_Shop_Tools_Gift_Coupon {
 		}
 	}
 
-	public static function prefer_free_shipping( array $rates, array $package ): array {
-		if ( ! self::applies_to( $package['applied_coupons'] ?? array() ) ) {
-			return $rates;
-		}
-
-		$free_rates = array_filter(
-			$rates,
-			static function ( WC_Shipping_Rate $rate ): bool {
-				return 'free_shipping' === $rate->get_method_id() && 0.0 === (float) $rate->get_cost();
-			}
-		);
-		return $free_rates ?: $rates;
-	}
-
 	public static function show_settings( string $status ): void {
 		$settings = self::get_settings();
 		$owner_id = (int) $settings['owner_id'];
@@ -104,6 +81,8 @@ final class HTL_Shop_Tools_Gift_Coupon {
 			<div class="notice notice-success is-dismissible"><p>קופון המתנה הונפק.</p></div>
 		<?php elseif ( 'gift-revoked' === $status ) : ?>
 			<div class="notice notice-success is-dismissible"><p>קופון המתנה בוטל.</p></div>
+		<?php elseif ( 'gift-options' === $status ) : ?>
+			<div class="notice notice-success is-dismissible"><p>הגדרות הקופון נשמרו.</p></div>
 		<?php endif; ?>
 		<p>100% הנחה על המוצרים ומשלוח חינם באזור שבו מוגדר משלוח חינם באמצעות קופון. רק החשבון שמנפיק את הקוד יכול להשתמש בו בקופה.</p>
 		<?php if ( $owner_id && $owner_id !== get_current_user_id() ) : ?>
@@ -117,6 +96,9 @@ final class HTL_Shop_Tools_Gift_Coupon {
 			<input type="hidden" name="action" value="<?php echo esc_attr( self::SAVE ); ?>">
 			<?php wp_nonce_field( self::SAVE ); ?>
 			<?php if ( $settings['code'] ) : ?>
+				<p><label><input type="checkbox" name="coupon_enabled" value="1" <?php checked( $settings['enabled'] ); ?>> לאפשר שימוש בקופון בקופה</label><br>
+					<small>אפשר להשהות את הקופון ולהפעיל מחדש את אותו קוד.</small></p>
+				<button type="submit" name="htl_gift_command" value="settings" class="button button-primary">שמירת הגדרות הקופון</button>
 				<button type="submit" name="htl_gift_command" value="issue" class="button">החלפת הקוד</button>
 				<button type="submit" name="htl_gift_command" value="revoke" class="button">ביטול הקופון</button>
 			<?php else : ?>
@@ -139,14 +121,20 @@ final class HTL_Shop_Tools_Gift_Coupon {
 		if ( ! $user_id || ( $owner_id && $owner_id !== $user_id ) ) {
 			wp_die( 'קופון המתנה משויך לחשבון אחר.' );
 		}
-		if ( ! in_array( $command, array( 'issue', 'revoke' ), true ) || ( 'revoke' === $command && ! $owner_id ) ) {
+		if ( ! in_array( $command, array( 'issue', 'revoke', 'settings' ), true ) || ( 'issue' !== $command && ! $owner_id ) ) {
 			wp_die( 'פעולת הקופון אינה תקינה.' );
 		}
+		if ( $command === 'settings' ) {
+			$settings['enabled'] = ( $_POST['coupon_enabled'] ?? '' ) === '1';
+			update_option( self::OPTION, $settings, false );
+			wp_safe_redirect( \HTL\Shop\page_url( 'sales', [ 'status' => 'gift-options' ] ) );
+			exit;
+		}
 
-		$new_settings = array(
+		$new_settings = array_replace( $settings, array(
 			'owner_id' => $user_id,
 			'code'     => 'issue' === $command ? self::PREFIX . bin2hex( random_bytes( 16 ) ) : '',
-		);
+		) );
 		if ( $owner_id ) {
 			update_option( self::OPTION, $new_settings, false );
 		} elseif ( ! self::claim_coupon( $new_settings ) ) {

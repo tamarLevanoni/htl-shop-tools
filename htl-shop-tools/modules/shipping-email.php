@@ -7,6 +7,7 @@ defined( 'ABSPATH' ) || exit;
 const SETTINGS = 'htl_shipping_email_settings';
 const REPORT = 'htl_shipping_email_last_report';
 const TEST = 'htl_shipping_email_last_test';
+const MANUAL = 'htl_shipping_email_last_manual';
 const HOOK = 'htl_shipping_email_weekly';
 const GROUP = 'htl-shipping-email';
 const CLAIM_PREFIX = 'htl_shipping_email_week_';
@@ -27,6 +28,7 @@ require_once __DIR__ . '/shipping-email-admin.php';
 function defaults(): array {
 	return [
 		'enabled'     => false,
+		'manual'      => true,
 		'to'          => [],
 		'cc'          => [],
 		'bcc'         => [],
@@ -73,9 +75,9 @@ function selected_statuses( array $config ): array {
 	return array_values( array_intersect( $config['statuses'], array_keys( wc_get_order_statuses() ) ) );
 }
 
-function ready( array $config ): bool {
+function ready( array $config, bool $scheduled = true ): bool {
 	if ( ! function_exists( 'wc_get_order_statuses' ) || ! $config['to'] || array_filter( $config['to'], 'is_email' ) !== $config['to']
-		|| ! $config['days'] || ! valid_time( $config['time'] ) || $config['subject'] === '' ) {
+		|| ( $scheduled && ( ! $config['days'] || ! valid_time( $config['time'] ) ) ) || $config['subject'] === '' ) {
 		return false;
 	}
 	return $config['report_type'] === 'none'
@@ -107,7 +109,7 @@ function schedule_args( string $id, int $timestamp ): array {
 }
 
 function ensure_schedule(): void {
-	if ( ! function_exists( 'as_schedule_single_action' ) ) {
+	if ( ! \HTL\Shop\background_allowed() || ! function_exists( 'as_schedule_single_action' ) ) {
 		return;
 	}
 	$now = new \DateTimeImmutable( 'now', timezone() );
@@ -255,7 +257,7 @@ function render_order_details( array $orders ): string {
 	return $html;
 }
 
-function send( array $config, string $report = '', array $orders = [], bool $test = false ): bool {
+function mail_content( array $config, string $report, array $orders, bool $test = false ): string {
 	$sections = [];
 	if ( $test ) {
 		$sections[] = '<p>זהו מייל בדיקה. נתוני ההזמנות המוצגים להמחשה בלבד.</p>';
@@ -270,6 +272,10 @@ function send( array $config, string $report = '', array $orders = [], bool $tes
 		$print_url = \HTL\Shop\page_url( 'orders' ) . '#th-lod-cheetah-dashboard';
 		$sections[] = '<p><a href="' . esc_url( $print_url ) . '">להדפסת מסמכי המשלוח</a></p>';
 	}
+	return '<div lang="he" dir="rtl">' . implode( '', $sections ) . '</div>';
+}
+
+function send( array $config, string $report = '', array $orders = [], bool $test = false ): bool {
 	$headers = [ 'Content-Type: text/html; charset=UTF-8' ];
 	foreach ( [ 'cc' => 'Cc', 'bcc' => 'Bcc' ] as $field => $header ) {
 		if ( $config[ $field ] ) {
@@ -277,7 +283,16 @@ function send( array $config, string $report = '', array $orders = [], bool $tes
 		}
 	}
 	$subject = ( $test ? 'בדיקה: ' : '' ) . $config['subject'];
-	return wp_mail( $config['to'], $subject, '<div lang="he" dir="rtl">' . implode( '', $sections ) . '</div>', $headers );
+	return wp_mail( $config['to'], $subject, mail_content( $config, $report, $orders, $test ), $headers );
+}
+
+function prepare_report( array $config, \DateTimeImmutable $end ): array {
+	if ( $config['report_type'] === 'none' ) {
+		return [ 'text' => '', 'orders' => [], 'details' => [] ];
+	}
+	[ $count, $numbers, $orders ] = matching_orders( $config, $end );
+	return [ 'text' => summary( $count, $numbers ), 'orders' => $orders,
+		'details' => [ 'count' => $count, 'skipped' => $count === 0 && ! $config['send_empty'] ] ];
 }
 
 function option_key( string $option, string $id ): string {
@@ -318,7 +333,7 @@ function send_test( string $id, array $config ): bool {
 
 function run_weekly( int $timestamp, string $id = LEGACY_ID, ?\DateTimeImmutable $now = null ): void {
 	$config = settings()[ $id ] ?? null;
-	if ( ! $config || ! $config['enabled'] || ! ready( $config ) ) {
+	if ( ! \HTL\Shop\background_allowed() || ! $config || ! $config['enabled'] || ! ready( $config ) ) {
 		return;
 	}
 	ensure_schedule();
@@ -343,18 +358,13 @@ function run_weekly( int $timestamp, string $id = LEGACY_ID, ?\DateTimeImmutable
 	}
 	$details = [ 'claim' => $claim ];
 	try {
-		$report = '';
-		$orders = [];
-		if ( $config['report_type'] !== 'none' ) {
-			[ $count, $numbers, $orders ] = matching_orders( $config, $slot );
-			$details['count'] = $count;
-			if ( $count === 0 && ! $config['send_empty'] ) {
-				record( $option, '', $details + [ 'skipped' => true ] );
-				return;
-			}
-			$report = summary( $count, $numbers );
+		$report = prepare_report( $config, $slot );
+		$details += $report['details'];
+		if ( ! empty( $details['skipped'] ) ) {
+			record( $option, '', $details );
+			return;
 		}
-		$sent = send( $config, $report, $orders );
+		$sent = send( $config, $report['text'], $report['orders'] );
 		$error = $sent ? '' : 'שליחת העדכון במייל נכשלה. בדקו את הגדרות הדואר של האתר.';
 	} catch ( \Throwable $exception ) {
 		$error = 'הכנת העדכון או שליחתו נכשלה. בדקו את יומן WooCommerce.';

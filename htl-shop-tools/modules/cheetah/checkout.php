@@ -7,9 +7,9 @@ defined('ABSPATH') || exit;
 const SELECTIONS = 'th_lod_cheetah_pickup_selections';
 const PICKUP_NONCE = 'th_lod_cheetah_pickup';
 
-function checkout_enabled(): bool
+function checkout_enabled(?array $config = null): bool
 {
-    $config = settings();
+    $config ??= settings();
     return active_mode($config) && ($config['mode'] === 'live' || current_user_can('manage_options'));
 }
 
@@ -150,6 +150,9 @@ function checkout_points(array $data): array
     if (! $packages) {
         return [];
     }
+    if (! checkout_enabled()) {
+        return array_fill_keys(array_keys($packages), null);
+    }
 
     // WooCommerce validates the checkout nonce. The catalogue is authoritative for the saved point.
     $posted = isset($_POST['th_lod_cheetah_points']) && is_array($_POST['th_lod_cheetah_points'])
@@ -168,19 +171,18 @@ function checkout_points(array $data): array
 }
 
 add_action('woocommerce_after_checkout_validation', static function (array $data, \WP_Error $errors): void {
-    if (checkout_enabled() && in_array(null, checkout_points($data), true)) {
-        $errors->add('th_lod_cheetah_point', 'יש לבחור נקודת איסוף של צ׳יטה או לבחור שיטת משלוח אחרת.');
+    if (in_array(null, checkout_points($data), true)) {
+        $errors->add('th_lod_cheetah_point', checkout_enabled()
+            ? 'יש לבחור נקודת איסוף של צ׳יטה או לבחור שיטת משלוח אחרת.'
+            : 'משלוח לנקודת צ׳יטה אינו זמין כרגע. בחרו שיטת משלוח אחרת.');
     }
 }, 10, 2);
 
 add_action('woocommerce_checkout_create_order', static function (\WC_Order $order, array $data): void {
-    if (! checkout_enabled()) {
-        return;
-    }
-    if (settings()['mode'] === 'test') {
+    $config = settings();
+    if ($config['mode'] === 'test' && active_mode($config) && current_user_can('manage_options')) {
         $order->update_meta_data('_th_lod_cheetah_test_order', 'yes');
     }
-
     $points = checkout_points($data);
     if (! $points) {
         // WooCommerce can reuse an unpaid order after the customer changes the shipping method.
@@ -198,8 +200,9 @@ add_action('woocommerce_checkout_create_order', static function (\WC_Order $orde
 }, 10, 2);
 
 add_action('woocommerce_order_details_after_order_table', static function (\WC_Order $order): void {
+    $config = settings();
     $point = (string) $order->get_meta('_th_lod_cheetah_point_name');
-    if (settings()['customer_tracking']) {
+    if ($config['customer_tracking']) {
         $shipment = $order->get_meta('_th_lod_cheetah_live');
         if (is_array($shipment) && valid_shipment_number((string) ($shipment['number'] ?? ''))) {
             echo '<p><strong>מספר משלוח צ׳יטה</strong> <bdi>' . esc_html($shipment['number']) . '</bdi></p>';
@@ -214,7 +217,7 @@ add_action('woocommerce_order_details_after_order_table', static function (\WC_O
             }
         }
     }
-    if ($point !== '') {
+    if ($config['customer_pickup_point'] && $point !== '') {
         echo '<p><strong>נקודת איסוף של צ׳יטה</strong> ' . esc_html($point) . '</p>';
     }
 });

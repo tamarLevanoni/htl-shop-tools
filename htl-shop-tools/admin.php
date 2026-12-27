@@ -83,6 +83,8 @@ function admin_page(): void {
 				render_gift_orders();
 				break;
 			case 'shipping':
+				render_operation_settings();
+				render_category_shipping();
 				\HTL\Shop\Shipping_Email\render_settings();
 				\ThLod\Cheetah\settings_page();
 				\HTL_Checkout_Address_Rules::render_admin();

@@ -89,6 +89,12 @@ function shipment_arguments(\WC_Order $order, array $config, bool $pickup, strin
     $city = $ship_to ? $order->get_shipping_city() : $order->get_billing_city();
     $street = $ship_to ? $order->get_shipping_address_1() : $order->get_billing_address_1();
     $address_extra = $ship_to ? $order->get_shipping_address_2() : $order->get_billing_address_2();
+    $address_detail = $ship_to ? (string) $order->get_meta('_shipping_address_3') : '';
+    $billing_street = $order->get_billing_address_1();
+    if ($address_detail === '' && (! $ship_to || $billing_street === ''
+        || ($street === $billing_street && $city === $order->get_billing_city() && $address_extra === $order->get_billing_address_2()))) {
+        $address_detail = (string) $order->get_meta('_billing_address_3');
+    }
     $phone = $order->get_shipping_phone() ?: $order->get_billing_phone();
     $country = $ship_to ? $order->get_shipping_country() : $order->get_billing_country();
     $point = $pickup ? (string) $order->get_meta('_th_lod_cheetah_point_id') : '';
@@ -106,7 +112,7 @@ function shipment_arguments(\WC_Order $order, array $config, bool $pickup, strin
     $phone = preg_replace('/[^0-9+]/', '', $phone);
     $phone = preg_replace('/^(?:\+972|00972|972)0?/', '0', $phone);
     $email = $order->get_billing_email();
-    $notes = trim($address_extra . ' ' . $order->get_customer_note());
+    $notes = trim($address_detail . ' ' . $address_extra . ' ' . $order->get_customer_note());
 
     if ($config['mode'] === 'test') {
         // Do not transmit a real customer's personal data to the shared test account.

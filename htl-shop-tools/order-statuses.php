@@ -40,10 +40,20 @@ add_action( 'init', static function (): void {
 }, 20 );
 
 add_filter( 'wc_order_statuses', static fn( array $statuses ): array => $statuses + order_status_labels(), 99 );
-add_filter( 'woocommerce_order_is_paid_statuses', static fn( array $statuses ): array => array_values( array_unique( [ ...$statuses, 'send', 'supply' ] ) ) );
+
+function has_confirmed_payment( \WC_Order $order ): bool {
+	return $order->get_date_paid() && $order->get_meta( 'cardcom_charge_captured' ) !== 'no'
+		&& $order->get_meta( '_set_Capture_Charge' ) !== '1';
+}
+
+add_filter( 'woocommerce_order_is_paid', static function ( bool $paid, \WC_Order $order ): bool {
+	$fulfillment = [ 'send', 'supply', 'returned', 'shipping-home', 'pickup-point', 'shipping',
+		'self-pickup', 'self-pickup-lod', 'self-pickup-betel', 'self-pickup-sdero' ];
+	return $order->has_status( $fulfillment ) ? has_confirmed_payment( $order ) : $paid;
+}, 99, 2 );
 
 add_filter( 'woocommerce_payment_complete_order_status', static function ( string $status, int $order_id, \WC_Order $order ): string {
-	if ( $order->get_payment_method() !== 'cardcom' || ! in_array( $status, [ 'processing', 'completed' ], true ) ) {
+	if ( ! operation_settings()['cardcom'] || $order->get_payment_method() !== 'cardcom' || ! in_array( $status, [ 'processing', 'completed' ], true ) ) {
 		return $status;
 	}
 	if ( $order->get_meta( 'cardcom_charge_captured' ) === 'no' || $order->get_meta( '_set_Capture_Charge' ) === '1' ) {
@@ -52,13 +62,3 @@ add_filter( 'woocommerce_payment_complete_order_status', static function ( strin
 	return $status === 'completed' && $order->needs_processing() ? 'processing' : $status;
 }, 30, 3 );
 
-function shop_status_bulk_actions( array $actions ): array {
-	$labels = order_status_labels();
-	foreach ( [ 'send', 'self-pickup', 'self-pickup-lod', 'self-pickup-betel', 'self-pickup-sdero' ] as $status ) {
-		$actions[ 'mark_' . $status ] ??= 'שינוי סטטוס ל' . $labels[ 'wc-' . $status ];
-	}
-	return $actions;
-}
-
-add_filter( 'bulk_actions-woocommerce_page_wc-orders', __NAMESPACE__ . '\\shop_status_bulk_actions', 20 );
-add_filter( 'bulk_actions-edit-shop_order', __NAMESPACE__ . '\\shop_status_bulk_actions', 20 );

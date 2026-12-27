@@ -43,6 +43,38 @@
     gap: 0.625rem;
 }
 .htl-shop .htl-heading { justify-content: space-between; }
+.htl-shop .htl-operations h2 { margin-block: 0 0.85rem; }
+.htl-shop .htl-background-state { color: #405657; border-inline-start: 1px solid #a5bcb8; padding-inline-start: 0.7rem; }
+.htl-shop .htl-operation-switch {
+    background: #e8f3ef;
+    border: 1px solid #bdd9d2;
+    border-radius: 0.5rem;
+    padding: 0.85rem 1rem;
+}
+.htl-shop .htl-operation-switch { display: grid; gap: 0.4rem; }
+.htl-shop .htl-operation-switch span,
+.htl-shop .htl-operation-row small { color: #405657; font-size: 0.8rem; }
+.htl-shop .htl-operation-grid { margin-block: 0.6rem 1rem; }
+.htl-shop .htl-operation-row {
+    align-items: center;
+    border-block-end: 1px solid var(--htl-border);
+    display: grid;
+    gap: 1rem;
+    grid-template-columns: minmax(0, 1fr) minmax(6rem, max-content);
+    padding-block: 0.8rem;
+}
+.htl-shop .htl-operation-links { display: flex; flex-wrap: wrap; gap: 0.5rem 1rem; border-block-start: 1px solid var(--htl-border); padding-block-start: 0.85rem; }
+.htl-shop .htl-report-preview { background: #f2f7f5; border: 1px solid var(--htl-border); border-radius: 0.5rem; margin-block-start: 1rem; padding: 1rem; }
+.htl-shop .htl-report-preview h3 { margin-block-start: 0; }
+.htl-shop .htl-category-shipping h2 { margin-block-start: 0; }
+.htl-shop .htl-category-shipping select { max-inline-size: 100%; }
+.htl-shop .htl-category-rule { border-block-end: 1px solid var(--htl-border); }
+.htl-shop .htl-category-rule summary { padding-block: 0.75rem; }
+.htl-shop .htl-category-rule-fields { padding-inline-start: 0.8rem; padding-block-end: 0.75rem; }
+.htl-shop .htl-category-rule-fields .button { margin-block-start: 0.6rem; }
+.htl-shop #htl-order-confirmation { border: 1px solid var(--htl-border); border-radius: 0.75rem; color: inherit; max-inline-size: min(29rem, 85vw); padding: 1.25rem; }
+.htl-shop #htl-order-confirmation::backdrop { background: #102a30a6; }
+.htl-shop #htl-order-confirmation h2 { margin-block-start: 0; }
 .htl-shop .htl-filters { align-items: end; margin-block: 0.75rem; }
 .htl-shop .htl-filters label,
 .htl-shop .htl-form-grid label,
@@ -81,6 +113,7 @@
 }
 @media (max-width: 600px) {
     .htl-shop .htl-form-grid { grid-template-columns: 1fr; }
+    .htl-shop .htl-operation-row { gap: 0.5rem; grid-template-columns: 1fr; }
     .htl-shop .fixed th { min-inline-size: 6.5rem; }
     .htl-shop .fixed .check-column { min-inline-size: 1.75rem; }
     .htl-shop .htl-tabs a { padding: 0.5rem; }

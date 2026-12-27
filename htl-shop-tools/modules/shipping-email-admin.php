@@ -10,8 +10,12 @@ function admin_access(): bool {
 	return current_user_can( 'manage_options' ) && current_user_can( 'manage_woocommerce' );
 }
 
-function redirect( string $notice, string $id = '' ): void {
-	wp_safe_redirect( \HTL\Shop\page_url( 'shipping', [ 'htl_email_notice' => $notice, 'htl_email_id' => $id ] )
+function redirect( string $notice, string $id = '', string $preview = '' ): void {
+	$query = [ 'htl_email_notice' => $notice, 'htl_email_id' => $id ];
+	if ( $preview !== '' ) {
+		$query['htl_email_preview'] = $preview;
+	}
+	wp_safe_redirect( \HTL\Shop\page_url( 'shipping', $query )
 		. '#htl-shipping-email' . ( $id !== '' ? '-' . $id : '' ) );
 	exit;
 }
@@ -61,6 +65,7 @@ function save_settings( array $input, array $emails, string &$id ): string {
 	}
 	$config = [
 		'enabled'     => field( $input, 'enabled' ) === '1',
+		'manual'      => field( $input, 'manual' ) === '1',
 		'to'          => $to,
 		'cc'          => $cc,
 		'bcc'         => $bcc,
@@ -92,6 +97,18 @@ function save_settings( array $input, array $emails, string &$id ): string {
 	return $incomplete ? 'incomplete' : 'saved';
 }
 
+function preview_key( string $token ): string {
+	return 'htl_mail_preview_' . get_current_user_id() . '_' . $token;
+}
+
+function saved_preview( string $id, array $config, string $token ): array {
+	if ( ! $config['manual'] || ! ready( $config, false ) || ! wp_is_uuid( $token, 4 ) ) {
+		return [];
+	}
+	$preview = get_transient( preview_key( $token ) );
+	return is_array( $preview ) && $preview['id'] === $id && $preview['config'] === $config ? $preview['report'] : [];
+}
+
 add_action( 'admin_post_' . ADMIN_ACTION, static function (): void {
 	if ( ! admin_access() ) {
 		wp_die( 'נדרשת הרשאה לניהול החנות והאתר.', '', [ 'response' => 403 ] );
@@ -108,9 +125,38 @@ add_action( 'admin_post_' . ADMIN_ACTION, static function (): void {
 	if ( ! isset( $emails[ $id ] ) ) {
 		redirect( 'missing' );
 	}
+	if ( $operation === 'preview' ) {
+		$config = $emails[ $id ];
+		if ( ! $config['manual'] || ! ready( $config, false ) ) {
+			redirect( 'manual_unavailable', $id );
+		}
+		try {
+			$report = prepare_report( $config, new \DateTimeImmutable( 'now', timezone() ) );
+			$token = wp_generate_uuid4();
+			$saved = set_transient( preview_key( $token ), compact( 'id', 'config', 'report' ), 15 * MINUTE_IN_SECONDS );
+		} catch ( \Throwable $exception ) {
+			$saved = false;
+		}
+		redirect( $saved ? 'preview' : 'preview_error', $id, $saved ? $token : '' );
+	}
+	if ( $operation === 'send' ) {
+		$token = field( $input, 'preview' );
+		$config = $emails[ $id ];
+		$report = saved_preview( $id, $config, $token );
+		if ( ! $report || ! empty( $report['details']['skipped'] ) || ! delete_transient( preview_key( $token ) ) ) {
+			redirect( 'preview_expired', $id );
+		}
+		try {
+			$sent = send( $config, $report['text'], $report['orders'] );
+		} catch ( \Throwable $exception ) {
+			$sent = false;
+		}
+		record( option_key( MANUAL, $id ), $sent ? '' : 'שליחת מייל הדוח נכשלה.', $report['details'] );
+		redirect( $sent ? 'report_sent' : 'report_error', $id );
+	}
 	if ( $operation === 'test' ) {
 		$config = $emails[ $id ];
-		if ( ! ready( $config ) ) {
+		if ( ! ( $config['enabled'] || $config['manual'] ) || ! ready( $config, false ) ) {
 			redirect( 'incomplete', $id );
 		}
 		redirect( send_test( $id, $config ) ? 'test_sent' : 'test_error', $id );
@@ -124,6 +170,7 @@ add_action( 'admin_post_' . ADMIN_ACTION, static function (): void {
 		cancel_schedule( $id );
 		delete_option( option_key( REPORT, $id ) );
 		delete_option( option_key( TEST, $id ) );
+		delete_option( option_key( MANUAL, $id ) );
 		redirect( 'deleted' );
 	}
 	redirect( 'invalid' );
@@ -175,16 +222,17 @@ function render_choices( string $name, string $label, array $choices, array $sel
 	<?php
 }
 
-function render_email( string $id, array $config, bool $open ): void {
+function render_email( string $id, array $config, bool $open, string $token = '' ): void {
 	$is_new = $id === 'new';
 	$title = $is_new ? 'מייל קבוע חדש' : ( $config['subject'] ?: 'מייל ללא נושא' );
 	$action_url = admin_url( 'admin-post.php' );
 	?>
 	<details class="htl-panel" id="htl-shipping-email-<?php echo esc_attr( $id ); ?>" <?php echo $open ? 'open' : ''; ?>>
-		<summary><?php echo esc_html( $title ); ?><?php if ( ! $is_new ) : ?> · <?php echo $config['enabled'] ? 'מופעל' : 'כבוי'; ?><?php endif; ?></summary>
+		<summary><?php echo esc_html( $title ); ?><?php if ( ! $is_new ) : ?> · <?php echo $config['enabled'] && \HTL\Shop\background_allowed() ? 'מתוזמן' : ( $config['manual'] ? 'ידני' : 'כבוי' ); ?><?php endif; ?></summary>
 		<form method="post" action="<?php echo esc_url( $action_url ); ?>">
 			<?php render_form_fields( $id ); ?>
 			<p><label><input type="checkbox" name="enabled" value="1" <?php checked( $config['enabled'] ); ?>> הפעלת שליחה קבועה</label></p>
+			<p><label><input type="checkbox" name="manual" value="1" <?php checked( $config['manual'] ); ?>> לאפשר תצוגה מקדימה ושליחה ידנית</label></p>
 			<div class="htl-form-grid">
 				<label>נושא<input type="text" name="subject" value="<?php echo esc_attr( $config['subject'] ); ?>"></label>
 				<label>שעת שליחה (שעון ישראל)<input dir="ltr" type="time" name="time" required value="<?php echo esc_attr( $config['time'] ); ?>"></label>
@@ -213,14 +261,19 @@ function render_email( string $id, array $config, bool $open ): void {
 		<?php if ( ! $is_new ) : ?>
 			<form method="post" action="<?php echo esc_url( $action_url ); ?>">
 				<?php render_form_fields( $id ); ?>
-				<?php if ( ready( $config ) ) : ?>
+				<?php if ( $config['manual'] && ready( $config, false ) ) : ?>
+					<p><button class="button" type="submit" name="operation" value="preview">תצוגה מקדימה של הדוח</button></p>
+				<?php endif; ?>
+				<?php if ( ( $config['enabled'] || $config['manual'] ) && ready( $config, false ) ) : ?>
 					<p><button class="button" type="submit" name="operation" value="test">שליחת מייל בדיקה לפי ההגדרות שנשמרו</button></p>
 				<?php endif; ?>
 				<p class="htl-row-controls"><label><input type="checkbox" name="confirm_delete" value="1"> אישור מחיקת המייל הקבוע</label>
 					<button class="button" type="submit" name="operation" value="delete">מחיקה</button></p>
 			</form>
 			<?php
-			if ( $config['enabled'] && ready( $config ) ) {
+			if ( $config['enabled'] && ! \HTL\Shop\background_allowed() ) {
+				echo '<p>השליחה הקבועה מושהית כי פעולות הרקע כבויות.</p>';
+			} elseif ( $config['enabled'] && ready( $config ) ) {
 				$next = next_slot( new \DateTimeImmutable( 'now', timezone() ), $config['days'], $config['time'] )->getTimestamp();
 				if ( function_exists( 'as_has_scheduled_action' ) && as_has_scheduled_action( HOOK, schedule_args( $id, $next ), GROUP ) ) {
 					printf( '<p>השליחה הבאה בתור WooCommerce נקבעה ל־%s.</p>', esc_html( wp_date( 'd/m/Y H:i', $next, timezone() ) ) );
@@ -230,7 +283,25 @@ function render_email( string $id, array $config, bool $open ): void {
 			}
 			render_record( option_key( TEST, $id ), 'מייל בדיקה אחרון' );
 			render_record( option_key( REPORT, $id ), 'דוח אחרון' );
+			render_record( option_key( MANUAL, $id ), 'שליחה ידנית אחרונה' );
+			$preview = saved_preview( $id, $config, $token );
 			?>
+			<?php if ( $preview ) : ?>
+				<section class="htl-report-preview" aria-label="תצוגה מקדימה">
+					<h3>תצוגה מקדימה · <?php echo esc_html( $config['subject'] ); ?></h3>
+					<?php foreach ( [ 'to' => 'נמענים', 'cc' => 'עותק גלוי', 'bcc' => 'עותק מוסתר' ] as $key => $label ) : ?>
+						<?php if ( $config[ $key ] ) : ?><p><strong><?php echo esc_html( $label ); ?></strong> <bdi><?php echo esc_html( implode( ', ', $config[ $key ] ) ); ?></bdi></p><?php endif; ?>
+					<?php endforeach; ?>
+					<?php echo wp_kses_post( mail_content( $config, $preview['text'], $preview['orders'] ) ); ?>
+					<?php if ( empty( $preview['details']['skipped'] ) ) : ?>
+						<form method="post" action="<?php echo esc_url( $action_url ); ?>">
+							<?php render_form_fields( $id ); ?>
+							<input type="hidden" name="preview" value="<?php echo esc_attr( $token ); ?>">
+							<button class="button button-primary" type="submit" name="operation" value="send">אישור ושליחת הדוח הזה</button>
+						</form>
+					<?php endif; ?>
+				</section>
+			<?php endif; ?>
 		<?php endif; ?>
 	</details>
 	<?php
@@ -243,6 +314,7 @@ function render_settings(): void {
 	$emails = settings();
 	$notice = sanitize_key( is_string( $_GET['htl_email_notice'] ?? null ) ? wp_unslash( $_GET['htl_email_notice'] ) : '' );
 	$id = sanitize_key( is_string( $_GET['htl_email_id'] ?? null ) ? wp_unslash( $_GET['htl_email_id'] ) : '' );
+	$token = sanitize_key( is_string( $_GET['htl_email_preview'] ?? null ) ? wp_unslash( $_GET['htl_email_preview'] ) : '' );
 	$notices = [
 		'saved'             => [ 'success', 'המייל נשמר.' ],
 		'deleted'           => [ 'success', 'המייל הוסר והשליחה הקבועה שלו בוטלה.' ],
@@ -253,6 +325,11 @@ function render_settings(): void {
 		'missing'           => [ 'error', 'המייל הקבוע כבר אינו קיים.' ],
 		'test_sent'         => [ 'success', 'מייל הבדיקה הועבר למערכת הדואר של האתר. בדקו שהגיע לתיבה.' ],
 		'test_error'        => [ 'error', 'שליחת מייל הבדיקה נכשלה. בדקו את הגדרות הדואר של האתר.' ],
+		'manual_unavailable' => [ 'warning', 'שליחה ידנית כבויה או שחסרות הגדרות דוח.' ],
+		'preview_error'     => [ 'error', 'הכנת תצוגה מקדימה נכשלה.' ],
+		'preview_expired'   => [ 'warning', 'התצוגה המקדימה כבר אינה זמינה לשליחה. פתחו תצוגה חדשה.' ],
+		'report_sent'      => [ 'success', 'הדוח הועבר למערכת הדואר של האתר.' ],
+		'report_error'     => [ 'error', 'שליחת הדוח נכשלה. בדקו את יומן WooCommerce.' ],
 	];
 	?>
 	<details class="htl-panel" id="htl-shipping-email" <?php echo $id !== '' || isset( $notices[ $notice ] ) ? 'open' : ''; ?>>
@@ -261,7 +338,7 @@ function render_settings(): void {
 			<div class="notice notice-<?php echo esc_attr( $notices[ $notice ][0] ); ?> inline"><p><?php echo esc_html( $notices[ $notice ][1] ); ?></p></div>
 		<?php endif; ?>
 		<?php foreach ( $emails as $key => $config ) : ?>
-			<?php render_email( $key, $config, $key === $id || ( $id === '' && count( $emails ) === 1 ) ); ?>
+			<?php render_email( $key, $config, $key === $id || ( $id === '' && count( $emails ) === 1 ), $key === $id ? $token : '' ); ?>
 		<?php endforeach; ?>
 		<?php if ( $id === 'new' ) : ?>
 			<?php render_email( 'new', defaults(), true ); ?>

@@ -16,7 +16,7 @@ function settings_page(): void
     }
     $config = settings();
     ?>
-    <div class="wrap">
+    <div class="wrap" id="htl-cheetah-settings">
         <h2>משלוחים ומעקב בצ׳יטה</h2>
         <?php if (! function_exists('simplexml_load_string')) : ?>
             <div class="notice notice-error"><p>שרת האתר זקוק להרחבת PHP SimpleXML כדי לעבוד עם צ׳יטה.</p></div>
@@ -43,11 +43,11 @@ function settings_page(): void
             <?php wp_nonce_field('th_lod_cheetah_save'); ?>
             <input type="hidden" name="scope" value="connection">
             <table class="form-table" role="presentation">
-                <tr><th scope="row"><label for="cheetah_mode">מצב</label></th><td>
-                    <select id="cheetah_mode" name="mode">
-                        <option value="off" <?php selected($config['mode'], 'off'); ?>>כבוי</option>
+                <tr><th scope="row"><label for="cheetah_mode">סביבת חיבור</label></th><td>
+                    <select id="cheetah_mode" name="mode" required>
+                        <option value="" disabled <?php selected($config['mode'], 'off'); ?>>בחירת סביבה</option>
+                        <option value="live" <?php selected($config['mode'], 'live'); ?>>ייצור</option>
                         <option value="test" <?php selected($config['mode'], 'test'); ?>>בדיקה</option>
-                        <option value="live" <?php selected($config['mode'], 'live'); ?>>פעיל</option>
                     </select>
                 </td></tr>
                 <tr><th scope="row"><label for="cheetah_customer">מספר לקוח</label></th><td>
@@ -104,7 +104,7 @@ function render_shipping_routes(array $config): void
     ?>
     <h2>מיפוי שיטות משלוח</h2>
     <p>בחרו אילו שיטות שולחות ישירות לצ׳יטה ובדקו שקודי המשלוח תואמים להסכם.</p>
-    <table class="widefat striped">
+    <div class="htl-table"><table class="widefat striped">
         <thead><tr><th scope="col">שיטה ב־WooCommerce</th><th scope="col">אזור</th><th scope="col">זמינות</th><th scope="col">טיפול בצ׳יטה</th></tr></thead>
         <tbody>
         <?php foreach (shipping_methods() as $key => $method) : ?>
@@ -129,7 +129,7 @@ function render_shipping_routes(array $config): void
             </tr>
         <?php endforeach; ?>
         </tbody>
-    </table>
+    </table></div>
     <?php
 }
 
@@ -151,20 +151,21 @@ function render_status_settings(array $config): void
         </td></tr>
         <tr><th scope="row">עדכון סטטוס הזמנה</th><td>
             <p>לאחר מסירת חבילות לנקודת השירות, אפשר לסמן ״הועבר למשלוח״ בטבלת משלוחי צ׳יטה.</p>
-            <p>מסירה, החזרה לשולח או ביטול בצ׳יטה מסיימים את הטיפול ומעבירים את ההזמנה ל״הושלם״. תוצאת המשלוח מוצגת בנתוני המעקב.</p>
+            <p>את מצב עדכון הסטטוס בוחרים ב<a href="#htl-operations-title">שליטה בפעולות החנות</a>. רענון ידני רק מעדכן את נתוני המעקב.</p>
         </td></tr>
         <tr><th scope="row"><label for="tracking_hours">רענון מעקב אוטומטי</label></th><td>
             <select id="tracking_hours" name="tracking_hours">
-                <option value="0" <?php selected($config['tracking_hours'], 0); ?>>רענון ידני בלבד</option>
                 <?php foreach ([6, 12, 24] as $hours) : ?>
-                    <option value="<?php echo esc_attr($hours); ?>" <?php selected($config['tracking_hours'], $hours); ?>>כל <?php echo esc_html($hours); ?> שעות</option>
+                    <option value="<?php echo esc_attr($hours); ?>" <?php selected($config['tracking_hours'] ?: 6, $hours); ?>>כל <?php echo esc_html($hours); ?> שעות</option>
                 <?php endforeach; ?>
             </select>
-            <p class="description">רענון אוטומטי עוקב אחרי משלוח עד למסירה, החזרה או ביטול, עד 30 יום מיצירת המשלוח או מסימון ההעברה, לפי המאוחר. שינוי סטטוס הזמנה עשוי להפעיל מיילים ואוטומציות של WooCommerce.</p>
+            <p class="description">במצב אוטומטי, משלוח חדש מתחיל מעקב עם יצירתו. כדי להתחיל מעקב אוטומטי למשלוח פתוח שכבר קיים, רעננו אותו פעם אחת ידנית. המעקב מסתיים אחרי מסירה, החזרה או ביטול, או אחרי 30 יום מהיצירה או מסימון ההעברה, לפי המאוחר.</p>
         </td></tr>
         <tr><th scope="row">מעקב ללקוח</th><td>
             <label><input type="checkbox" name="customer_tracking" value="1" <?php checked($config['customer_tracking']); ?>>
-                להציג את מספר המשלוח, הסטטוס ונקודת האיסוף בעמוד ההזמנה של הלקוח</label>
+                להציג מספר משלוח וסטטוס בעמוד ההזמנה של הלקוח</label><br>
+            <label><input type="checkbox" name="customer_pickup_point" value="1" <?php checked($config['customer_pickup_point']); ?>>
+                להציג את פרטי נקודת האיסוף בעמוד ההזמנה של הלקוח</label>
         </td></tr>
     </table>
     <?php
@@ -338,7 +339,7 @@ add_action('admin_post_th_lod_cheetah_save', static function (): void {
     if ($scope === 'connection') {
         $config['mode'] = posted_setting('mode');
         $config['customer'] = posted_setting('customer');
-        if (! in_array($config['mode'], ['off', 'test', 'live'], true)
+        if (! in_array($config['mode'], ['test', 'live'], true)
             || ! preg_match('/^[0-9]{0,8}$/D', $config['customer'])) {
             settings_redirect('בדקו את מספר הלקוח ואת מצב החיבור.', true);
         }
@@ -387,11 +388,13 @@ add_action('admin_post_th_lod_cheetah_save', static function (): void {
         }, ARRAY_FILTER_USE_KEY));
         unset($config['status_after_shipping'], $config['status_after_delivery']);
         $hours = posted_setting('tracking_hours');
-        $config['tracking_hours'] = in_array($hours, ['6', '12', '24'], true) ? (int) $hours : 0;
+        $config['tracking_hours'] = in_array($hours, ['6', '12', '24'], true) ? (int) $hours : 6;
         $config['customer_tracking'] = posted_setting('customer_tracking') === '1';
+        $config['customer_pickup_point'] = posted_setting('customer_pickup_point') === '1';
     }
 
     update_option(SETTINGS, $config, false);
+    \HTL_Shop_Tools_Settings::refresh_shipping_cache();
     settings_redirect('הגדרות צ׳יטה נשמרו.');
 });
 
@@ -421,7 +424,9 @@ add_action('woocommerce_admin_order_data_after_shipping_address', static functio
             'order' => $order->get_id(),
             'mode' => $mode,
         ], admin_url('admin-post.php')), 'th_lod_cheetah_track_' . $order->get_id() . '_' . $mode);
-        echo '<p><a href="' . esc_url($tracking_url) . '">רענון מעקב מצ׳יטה</a></p>';
+        if (settings()['mode'] !== 'off' && \HTL\Shop\operation_settings()['tracking'] !== 'off') {
+            echo '<p><a href="' . esc_url($tracking_url) . '">רענון מעקב מצ׳יטה</a></p>';
+        }
         $status = $order->get_meta('_th_lod_cheetah_tracking_' . $mode);
         if (is_array($status)) {
             render_tracking_details($status);
@@ -453,9 +458,11 @@ add_action('admin_post_th_lod_cheetah_track', static function (): void {
     }
 
     $config = settings();
-    $allow_status_change = $config['mode'] === 'live';
+    if ($config['mode'] === 'off') {
+        wp_die('החיבור לצ׳יטה כבוי.', '', ['response' => 409]);
+    }
     $config['mode'] = $mode;
-    $result = refresh_tracking($order, $config, $allow_status_change);
+    $result = refresh_tracking($order, $config);
     $error = '_th_lod_cheetah_tracking_error_' . $mode;
     if (is_wp_error($result)) {
         $order->update_meta_data($error, $result->get_error_message());
@@ -478,6 +485,9 @@ add_action('admin_post_th_lod_cheetah_label', static function (): void {
         wp_die('סביבת משלוח לא תקינה.', '', ['response' => 400]);
     }
     check_admin_referer('th_lod_cheetah_label_' . $id . '_' . $mode);
+    if (! current_user_can('edit_shop_order', $id)) {
+        wp_die('נדרשת הרשאה לעריכת ההזמנה.', '', ['response' => 403]);
+    }
     $order = wc_get_order($id);
     $shipment = $order instanceof \WC_Order ? $order->get_meta('_th_lod_cheetah_' . $mode) : false;
     if (! is_array($shipment) || ! valid_shipment_number($shipment['number'] ?? '')) {
@@ -485,6 +495,9 @@ add_action('admin_post_th_lod_cheetah_label', static function (): void {
     }
 
     $config = settings();
+    if ($config['mode'] === 'off') {
+        wp_die('החיבור לצ׳יטה כבוי.', '', ['response' => 409]);
+    }
     $config['mode'] = $mode;
     [$customer, $token] = account($config);
     if ($token === '' || $customer !== $shipment['customer']) {
